@@ -1,0 +1,30 @@
+MapMirror is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE. MapMirror is distributed WITHOUT ANY WARRANTY.
+
+Copyright (C) 2026 Robert
+
+Parts of MapMirror are taken from other free software, all of it GPL-3.0-or-later or GPL-3 compatible:
+
+--- OneForAll (Smoergi), GPL-3.0-or-later ---
+https://www.curseforge.com/wow/addons/oneforall
+- DungeonLocator.lua: the method and most of the code for working out your position inside a dungeon from flight-master
+  distances (OneForAll's DungeonLocator.lua), adapted.
+- DungeonAnchors.lua: OneForAll's Data/DungeonAnchors.lua (flight masters as fixed points per dungeon), only the
+  name of the table changed.
+- LandmarkData.lua: OneForAll's Data/MapLandmarks.lua and Data/ZoneTransitions.lua, only the names of the tables changed.
+- Art/landmark_ship.tga, landmark_zeppelin.tga, landmark_tram.tga, landmark_transition.tga: OneForAll's Assets/.
+- Landmarks.lua is MapMirror's own code, but follows the way OneForAll builds its map landmark pins.
+
+--- QuestieDB / Questie, GPL-3 ---
+https://github.com/Questie/questiedb  https://github.com/Questie/Questie
+The flight master and zeppelin master positions in LandmarkData.lua come from QuestieDB (through OneForAll).
+
+--- Carbonite (Classic), GPL-3.0-or-later ---
+https://github.com/IrcDirk/Carbonite-Classic
+The zone crossing positions in LandmarkData.lua (MapMirrorZoneTransitions) come from Carbonite's
+Data/classic/ZoneConnections.lua (through OneForAll). Copyright 2007-2012 Carbon Based Creations, LLC, and the
+Carbonite community maintainers.
+
+--- Data from the game ---
+DungeonAnchors.lua lists positions of flight masters from the game's own TaxiNodes table.

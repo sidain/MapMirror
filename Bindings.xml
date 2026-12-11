@@ -1,0 +1,8 @@
+<Bindings>
+	<Binding name="MAPMIRROR_TOGGLE" header="MAPMIRROR" category="ADDONS">
+		MapMirror_Toggle()
+	</Binding>
+	<Binding name="MAPMIRROR_CONFIG" category="ADDONS">
+		MapMirror_OpenConfig()
+	</Binding>
+</Bindings>

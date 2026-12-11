@@ -1,0 +1,106 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.blizzard.com/wow/ui/
+..\FrameXML\UI.xsd">
+	<Script file="Pins.lua"/>
+	<Script file="OpenMapPins.lua"/>
+	<Script file="Landmarks.lua"/>
+
+	<!-- A TomTom waypoint marker on the mirror map. -->
+	<Frame name="MapMirrorTomTomPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorTomTomPinMixin" virtual="true">
+		<Size x="16" y="16"/>
+		<Layers>
+			<Layer level="OVERLAY">
+				<Texture parentKey="texture" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- A copy of an icon some other addon registered with HereBeDragons (Questie, GatherMate, ...). -->
+	<Frame name="MapMirrorHBDPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorHBDPinMixin" virtual="true">
+		<Size x="16" y="16"/>
+	</Frame>
+
+	<!-- A herb or vein icon from Naowh Forever's Glimmer (the ones it puts on the minimap): a ring in the skill-up colour with the Find Herbs / Find Minerals icon inside. -->
+	<Frame name="MapMirrorGatherPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorGatherPinMixin" virtual="true">
+		<Size x="14" y="14"/>
+		<Layers>
+			<Layer level="BACKGROUND">
+				<Texture parentKey="ring"/>
+			</Layer>
+			<Layer level="ARTWORK">
+				<Texture parentKey="icon"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- The route line Naowh Forever's Journeys draws (the dotted path to your waypoint). -->
+	<Frame name="MapMirrorRoutePinTemplate" hidden="true" mixin="MapMirrorRoutePinMixin" virtual="true">
+		<Size x="1" y="1"/>
+	</Frame>
+
+	<!-- "You are here" arrow, used when the map's own player arrow has no position (instances). -->
+	<Frame name="MapMirrorPlayerPinTemplate" hidden="true" mixin="MapMirrorPlayerPinMixin" virtual="true">
+		<Size x="24" y="24"/>
+		<Layers>
+			<Layer level="OVERLAY">
+				<Texture parentKey="arrow" file="Interface\Minimap\MinimapArrow" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- Built-in "unexplored" dimming: a flat tint over the whole map, under the explored-area layer. -->
+	<Frame name="MapMirrorFogPinTemplate" hidden="true" mixin="MapMirrorFogPinMixin" virtual="true">
+		<Size x="16" y="16"/>
+		<Layers>
+			<Layer level="BACKGROUND">
+				<Texture parentKey="fill" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- A friend or guild member sharing their place through OpenMap (a class-coloured dot). -->
+	<Frame name="MapMirrorOpenMapPersonPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorOpenMapPersonPinMixin" virtual="true">
+		<Size x="12" y="12"/>
+		<Layers>
+			<Layer level="OVERLAY">
+				<Texture parentKey="dot" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- OpenMap's pictures of the parts of a zone you haven't explored, dimmed (the tiles are made in code). -->
+	<Frame name="MapMirrorOpenMapFogPinTemplate" hidden="true" mixin="MapMirrorOpenMapFogPinMixin" virtual="true">
+		<Size x="16" y="16"/>
+	</Frame>
+
+	<!-- One floor of a dungeon as OpenMap draws it: an opaque backdrop, the tiles are made in code. -->
+	<Frame name="MapMirrorOpenMapFloorPinTemplate" hidden="true" mixin="MapMirrorOpenMapFloorPinMixin" virtual="true">
+		<Size x="16" y="16"/>
+		<Layers>
+			<Layer level="BACKGROUND">
+				<Texture parentKey="bg" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- One floor of a dungeon as Dungeon Journal draws it: a single picture (art sits in the top-left of its sheet). -->
+	<Frame name="MapMirrorDJFloorPinTemplate" hidden="true" mixin="MapMirrorDJFloorPinMixin" virtual="true">
+		<Size x="16" y="16"/>
+		<Layers>
+			<Layer level="BACKGROUND">
+				<Texture parentKey="bg" setAllPoints="true"/>
+			</Layer>
+			<Layer level="ARTWORK">
+				<Texture parentKey="art" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+	<!-- One of OneForAll's map landmarks (flight master, ship / zeppelin / tram, zone crossing). -->
+	<Frame name="MapMirrorLandmarkPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorLandmarkPinMixin" virtual="true">
+		<Size x="20" y="20"/>
+		<Layers>
+			<Layer level="OVERLAY">
+				<Texture parentKey="icon" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+</Ui>
