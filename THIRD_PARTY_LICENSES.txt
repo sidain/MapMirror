@@ -16,6 +16,13 @@ https://www.curseforge.com/wow/addons/oneforall
 - Art/landmark_ship.tga, landmark_zeppelin.tga, landmark_tram.tga, landmark_transition.tga: OneForAll's Assets/.
 - Landmarks.lua is MapMirror's own code, but follows the way OneForAll builds its map landmark pins.
 
+--- ForeverDungeonJournal / Dungeon Journal (Exehn) - idea only, no code ---
+https://www.curseforge.com/wow/addons/dungeonjournal
+The screen method in DungeonLocator.lua ("Method 2") works out where you are from where the navigation arrow's
+marker sits on the screen for several flight masters. That idea was seen in Dungeon Journal's
+Systems/DungeonPosition.lua. Dungeon Journal states no licence and no code of it is included here; the solver,
+the pin scheduling and the checks in MapMirror were written separately.
+
 --- QuestieDB / Questie, GPL-3 ---
 https://github.com/Questie/questiedb  https://github.com/Questie/Questie
 The flight master and zeppelin master positions in LandmarkData.lua come from QuestieDB (through OneForAll).

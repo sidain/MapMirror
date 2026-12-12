@@ -82,11 +82,21 @@ points of interest already show them.
 ### Your position inside dungeons (flight-master trick)
 The game hides where you are inside the older dungeons, so the arrow used to sit still or stay hidden. With
 **Work out my position inside dungeons** on (options page, or `/mapmirror locator on` / `off`) MapMirror does what
-OneForAll's dungeon map does: it points the game's waypoint arrow at a few faraway flight masters in turn, reads
-the distance to each, and works out where you are from those distances. That place goes onto the mirror's
-dungeon map as your arrow. The arrow's direction is the game's facing if it gives one, else the camera
+OneForAll's dungeon map does: it points the game's waypoint arrow at faraway flight masters in turn and works out
+where you are from them. That place goes onto the mirror's dungeon map as your arrow. There are two ways to read
+the flight masters, and MapMirror has both:
+- **distance** (OneForAll's way): the distance the arrow shows to each of a few flight masters; where you are follows
+  from those distances. It needs `C_Navigation.GetDistance` to answer inside the dungeon and a dungeon that
+  `DungeonAnchors.lua` lists.
+- **screen**: where the arrow's marker for each flight master sits on your screen. Every marker in view is a bearing,
+  four or more of them fix the camera (x, y, z, which way it looks and tilts), and you are the camera moved forward by
+  the camera distance. It needs no distance reading and works in any dungeon or raid, listed or not. The camera's
+  field of view is learned and saved (`MapMirrorDB.screenFk`). It needs about four flight masters in view; a still
+  player keeps the last fix for 20 s, a moving one is carried on by his own speed for 1.5 s.
+- `/mapmirror locator method auto | screen | distance`. **auto** (the default) starts with the method that worked
+  last time (screen on a first run) and tries the other after 8 s without a fix. The arrow's direction is the game's facing if it gives one, else the camera
 direction read from the screen, else the way you are walking.
-- It only runs while the mirror is open and you are in a dungeon that `DungeonAnchors.lua` lists.
+- It only runs while the mirror is open and you are in a dungeon or raid (the screen method), or in one that `DungeonAnchors.lua` lists (the distance method).
 - While it runs it borrows the game's super-tracked pin and hides its marker on the screen, and gives both back
   when it stops (mirror closed, dungeon left, option off). A tracked quest or waypoint arrow is paused meanwhile.
 - If OneForAll's dungeon map (or its mini map) is open, it already drives the super-tracked pin. MapMirror notices that in its first second and reads the distances along with it instead of fighting it; with OneForAll closed, MapMirror drives the pin itself.
@@ -96,8 +106,10 @@ direction read from the screen, else the way you are walking.
   map). Send that if the arrow is wrong or missing.
 - This gives your own position only; party members' dots in dungeons are still hidden, because the game gives no
   way to read where they are.
-- Credit: the method, `DungeonLocator.lua` and `DungeonAnchors.lua` come from OneForAll (by Smoergi,
+- Credit: the distance method, `DungeonLocator.lua` (its first half) and `DungeonAnchors.lua` come from OneForAll (by Smoergi,
   GPL-3.0-or-later). If you ever share MapMirror with these files in it, it has to be released under the GPL too.
+  The idea of reading the markers' place on the screen was seen in ForeverDungeonJournal (Dungeon Journal, by Exehn);
+  the screen method's code in `DungeonLocator.lua` was written for MapMirror, not copied.
 
 ### Icons from other addons (Questie, GatherMate, Routes, ...)
 Town services (mailbox, inn, bank, ...), quest givers and similar markers on the real map are usually not

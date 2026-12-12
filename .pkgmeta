@@ -1,0 +1,4 @@
+package-as: MapMirror
+
+ignore:
+  - README.md

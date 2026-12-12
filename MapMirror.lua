@@ -84,7 +84,8 @@ local DEFAULTS = {
 	lmTransport  = true,  -- ... ships, zeppelins, the Deeprun Tram
 	lmTransitions = true, -- ... zone crossings
 	landmarkSize = 1.0,   -- 0.5 - 2.5
-	dungeonPos   = true,  -- in a dungeon the game hides: work your position out from flight-master distances (DungeonLocator.lua)
+	dungeonPos   = true,  -- in a dungeon the game hides: work your position out from flight masters (DungeonLocator.lua)
+	dungeonPosMethod = "auto", -- how: auto (the method that works) | screen (marker positions on the screen) | distance (arrow distances)
 	addonIcons   = true,  -- icons other addons draw via HereBeDragons (Questie, GatherMate, ...)
 	fog          = true,  -- true while fogSource is "veilmap" (drives Veilmap's Battlefield Map fog, see ApplyFog)
 	fogSource    = "veilmap", -- who draws unexplored areas on the mirror: veilmap | openmap | naowh | questie | dim | none
@@ -1379,31 +1380,51 @@ end
 
 -- The margin: the mirror's pan limits are widened by mapMargin % of the map on every side, so the map can be moved
 -- off its edge onto empty space. Done by wrapping the scroll container's own extent calculation.
+-- Every container method that hands back the four pan limits. The game's own name is CalculateScrollExtentsAtScale,
+-- but the limits are also read through other getters (and the names differ between game versions), so every
+-- method with "Extent" in its name is wrapped, not just the one.
+Ext.extentWraps = Ext.extentWraps or {}
+local function WidenLimits(self, xMin, xMax, yMin, yMax)
+	local m = Ext.margin or 0
+	if m <= 0 or not (type(xMin) == "number" and type(xMax) == "number" and type(yMin) == "number" and type(yMax) == "number") then
+		return xMin, xMax, yMin, yMax
+	end
+	local kx, ky = 1, 1
+	if math.max(math.abs(xMin), math.abs(xMax), math.abs(yMin), math.abs(yMax)) > 3 and self.Child then
+		kx, ky = self.Child:GetWidth() or 1, self.Child:GetHeight() or 1   -- the limits are in pixels, not fractions
+	end
+	return xMin - m * kx, xMax + m * kx, yMin - m * ky, yMax + m * ky
+end
+
 function Ext.ApplyMargin()
 	local map = BattlefieldMapFrame
 	local c = map and map.ScrollContainer
 	if not (c and DB) then return end
 	Ext.margin = math.max(0, tonumber(DB.mapMargin) or 0) / 100
-	if Ext.margin <= 0 then
-		if Ext.marginContainer == c and Ext.origExtents then c.CalculateScrollExtentsAtScale = Ext.origExtents end
-		Ext.marginContainer = nil
-		return
+	if Ext.marginContainer ~= nil and Ext.marginContainer ~= c then
+		Ext.extentWraps = {}   -- a different container: forget the old one's wraps
 	end
-	if Ext.marginContainer == c then return end
-	local orig = c.CalculateScrollExtentsAtScale
-	if type(orig) ~= "function" then return end
-	Ext.origExtents, Ext.marginContainer = orig, c
-	c.CalculateScrollExtentsAtScale = function(self, ...)
-		local xMin, xMax, yMin, yMax = orig(self, ...)
-		local m = Ext.margin or 0
-		if m > 0 and type(xMin) == "number" and type(xMax) == "number" and type(yMin) == "number" and type(yMax) == "number" then
-			local kx, ky = 1, 1
-			if math.max(math.abs(xMin), math.abs(xMax), math.abs(yMin), math.abs(yMax)) > 3 and self.Child then
-				kx, ky = self.Child:GetWidth() or 1, self.Child:GetHeight() or 1   -- the extents are in pixels, not fractions
+	Ext.marginContainer = c
+	-- (re)wrap whatever extent methods the container has now; ones already wrapped are skipped, and the wrapper
+	-- reads Ext.margin each call, so a margin of 0 simply leaves the game's limits as they are
+	local depth = 0
+	for name, fn in pairs(c) do
+		if type(name) == "string" and name:find("Extent") and type(fn) == "function" and not Ext.extentWraps[name] then
+			local orig = fn
+			Ext.extentWraps[name] = orig
+			c[name] = function(self, ...)
+				depth = depth + 1
+				local a, b, d, e = orig(self, ...)
+				depth = depth - 1
+				if depth > 0 then return a, b, d, e end   -- one method calling another: widen only once, at the outside
+				return WidenLimits(self, a, b, d, e)
 			end
-			return xMin - m * kx, xMax + m * kx, yMin - m * ky, yMax + m * ky
 		end
-		return xMin, xMax, yMin, yMax
+	end
+	Ext.origExtents = Ext.extentWraps.CalculateScrollExtentsAtScale
+	-- the game may have cached limits from before the wrap; make it look again
+	if Ext.margin > 0 and c.GetCanvasScale and c.InstantPanAndZoom and c.targetScrollX and c.targetScrollY then
+		pcall(secure, c.InstantPanAndZoom, c, c:GetCanvasScale(), c.targetScrollX, c.targetScrollY, true)
 	end
 end
 
@@ -1439,8 +1460,10 @@ function Ext.MarginLines()
 	local map = BattlefieldMapFrame
 	local c = map and map.ScrollContainer
 	if not c then return { "the mirror isn't set up yet" } end
-	out[#out + 1] = ("margin %s%%; CalculateScrollExtentsAtScale is %s; %s"):format(tostring(DB.mapMargin), type(c.CalculateScrollExtentsAtScale),
-		Ext.marginContainer == c and "wrapped" or "not wrapped")
+	local wrapped = {}
+	for name in pairs(Ext.extentWraps or {}) do wrapped[#wrapped + 1] = name end
+	table.sort(wrapped)
+	out[#out + 1] = ("margin %s%%; wrapped methods: %s"):format(tostring(DB.mapMargin), #wrapped > 0 and table.concat(wrapped, ", ") or "none")
 	if Ext.origExtents and c.GetCanvasScale then
 		local ok, a, b, d, e = pcall(Ext.origExtents, c, c:GetCanvasScale())
 		out[#out + 1] = ok and ("game's pan limits at this zoom: x %.3f .. %.3f, y %.3f .. %.3f"):format(a or 0, b or 0, d or 0, e or 0) or ("reading the limits failed: " .. tostring(a))
@@ -3051,7 +3074,7 @@ local function BuildGeneralPage(canvas)
 			if not v and _G.MapMirrorLocator then _G.MapMirrorLocator.Stop() end
 			UpdatePositionTrust()
 		end)
-	pg:Note("Inside the older dungeons the game hides where you are. This reads your distance to a few faraway flight masters (the way OneForAll's dungeon map does) and works your place out from them, so your arrow moves on the mirror. While it runs it borrows the game's waypoint arrow, so a tracked quest or waypoint arrow is paused inside those dungeons.")
+	pg:Note("Inside dungeons the game hides where you are. This points the game's waypoint arrow at faraway flight masters in turn and works your place out from them, so your arrow moves on the mirror. It can read either the distance to them (the way OneForAll's dungeon map does) or where their markers sit on your screen; by default it uses whichever one works (/mapmirror locator method auto | screen | distance). While it runs it borrows the game's waypoint arrow, so a tracked quest or waypoint arrow is paused inside dungeons.")
 	pg:Check("Points of interest",
 		function() return DB.poi end,
 		function(v)
@@ -4041,7 +4064,7 @@ local function PrintHelp()
 	Print("/mapmirror margin <percent>  how far past the map's edges you can pan (also prints what the game's pan limits are)")
 	Print("/mapmirror bg on|off|<percent>|#rrggbb  the background behind the margin: switch, opacity (percent) or colour")
 	Print("/mapmirror boss <size>   size of the dungeon boss markers")
-	Print("/mapmirror locator    what the dungeon-position locator sees (on / off switches it)")
+	Print("/mapmirror locator    what the dungeon-position locator sees (on / off switches it; method auto|screen|distance)")
 	Print("/mapmirror icons        why Questie / addon icons are or aren't on the mirror (for bug reports)")
 	Print("/mapmirror pins         compare what the mirror draws with the main map (for bug reports)")
 	Print("/mapmirror debug        show what was added/skipped (include this in bug reports)")
@@ -4185,11 +4208,20 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 
 	elseif cmd == "locator" then
 		rest = rest:lower()
+		local wantMethod = rest:match("^method%s+(%a+)")
+		if wantMethod then
+			if _G.MapMirrorLocator and _G.MapMirrorLocator.SetMethod(wantMethod) then
+				Print("dungeon position method: " .. wantMethod)
+			else
+				Print("usage: /mapmirror locator method auto | screen | distance")
+			end
+			rest = ""
+		end
 		if rest == "on" then DB.dungeonPos = true
 		elseif rest == "off" then DB.dungeonPos = false
 		elseif rest == "toggle" then DB.dungeonPos = not DB.dungeonPos end   -- a bare /mapmirror locator only reports
 		if not DB.dungeonPos and _G.MapMirrorLocator then _G.MapMirrorLocator.Stop() end
-		Print("dungeon position (flight-master trick) " .. (DB.dungeonPos and "on" or "off"))
+		Print("dungeon position (flight-master trick) " .. (DB.dungeonPos and "on" or "off") .. ", method " .. tostring(DB.dungeonPosMethod or "auto"))
 		if _G.MapMirrorLocator then
 			for _, line in ipairs(_G.MapMirrorLocator.Status()) do Print(line) end
 			local id = _G.MapMirrorLocator.InstanceID()

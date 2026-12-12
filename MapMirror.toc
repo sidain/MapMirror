@@ -3,7 +3,7 @@
 ## Notes: A second, scalable, fade-able copy of the world map with quest markers, HandyNotes, TomTom, the Naowh Forever route line and gather (herb / vein) icons and, optionally, OpenMap's friends/guild dots, fog of war and dungeon maps (with Dungeon Journal's boss markers as a fallback), toggled by a keybind.
 ## Author: Robert
 ## X-License: GPL-3.0-or-later
-## Version: 0.22.0
+## Version: 0.23.0
 ## Category: Map
 ## SavedVariables: MapMirrorDB
 ## OptionalDeps: Blizzard_BattlefieldMap, HandyNotes, TomTom, Questie, GatherMate2, Routes, Veilmap, NaowhForever, NaowhForever_Utilities, NaowhForever_QoL, OpenMap, OpenMapPlus, ForeverDungeonJournal
