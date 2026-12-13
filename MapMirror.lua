@@ -1396,6 +1396,26 @@ local function WidenLimits(self, xMin, xMax, yMin, yMax)
 	return xMin - m * kx, xMax + m * kx, yMin - m * ky, yMax + m * ky
 end
 
+-- Keep the game's remembered pan limits (fields on the container) equal to the widened limits for the current zoom.
+-- Written through securecallfunction like the zoom steps, so nothing here taints the game's own code. With a margin
+-- of 0 this puts the game's own numbers back.
+local EXTENT_FIELDS = { "scrollXExtentsMin", "scrollXExtentsMax", "scrollYExtentsMin", "scrollYExtentsMax" }
+function Ext.SyncCachedExtents(c)
+	if not (c and Ext.origExtents and c.GetCanvasScale) then return end
+	for i = 1, 4 do
+		if type(rawget(c, EXTENT_FIELDS[i])) ~= "number" then return end   -- this game version doesn't keep them: nothing to do
+	end
+	local ok, a, b, d, e = pcall(Ext.origExtents, c, c:GetCanvasScale())
+	if not (ok and type(a) == "number" and type(b) == "number" and type(d) == "number" and type(e) == "number") then return end
+	local want = { WidenLimits(c, a, b, d, e) }
+	for i = 1, 4 do
+		local field = EXTENT_FIELDS[i]
+		if math.abs(rawget(c, field) - want[i]) > 0.000001 then
+			secure(rawset, c, field, want[i])
+		end
+	end
+end
+
 function Ext.ApplyMargin()
 	local map = BattlefieldMapFrame
 	local c = map and map.ScrollContainer
@@ -1407,23 +1427,35 @@ function Ext.ApplyMargin()
 	Ext.marginContainer = c
 	-- (re)wrap whatever extent methods the container has now; ones already wrapped are skipped, and the wrapper
 	-- reads Ext.margin each call, so a margin of 0 simply leaves the game's limits as they are
-	local depth = 0
+	Ext.extentDepth = Ext.extentDepth or 0   -- shared by every wrapper (one counter per ApplyMargin call let them disagree)
 	for name, fn in pairs(c) do
 		if type(name) == "string" and name:find("Extent") and type(fn) == "function" and not Ext.extentWraps[name] then
 			local orig = fn
 			Ext.extentWraps[name] = orig
 			c[name] = function(self, ...)
-				depth = depth + 1
-				local a, b, d, e = orig(self, ...)
-				depth = depth - 1
-				if depth > 0 then return a, b, d, e end   -- one method calling another: widen only once, at the outside
+				Ext.extentDepth = Ext.extentDepth + 1
+				local ok, a, b, d, e = pcall(orig, self, ...)
+				Ext.extentDepth = Ext.extentDepth - 1   -- always undone, even if the game's method errors (a stuck counter switched the margin off for good)
+				if not ok then error(a, 0) end
+				if Ext.extentDepth > 0 then return a, b, d, e end   -- one method calling another: widen only once, at the outside
 				return WidenLimits(self, a, b, d, e)
 			end
 		end
 	end
 	Ext.origExtents = Ext.extentWraps.CalculateScrollExtentsAtScale
+	-- The game also keeps the four limits it last worked out as fields on the container (scrollXExtentsMin ...) and
+	-- clamps every drag against those, so a margin that only widens the calculation can be ignored while zoomed in.
+	-- After every frame of the container, make those fields match the widened limits.
+	if Ext.syncHooked ~= c then
+		Ext.syncHooked = c
+		pcall(c.HookScript, c, "OnUpdate", function() Ext.SyncCachedExtents(c) end)
+	end
+	Ext.SyncCachedExtents(c)
 	-- the game may have cached limits from before the wrap; make it look again
-	if Ext.margin > 0 and c.GetCanvasScale and c.InstantPanAndZoom and c.targetScrollX and c.targetScrollY then
+	-- zoomLevels only exists once the container has been given a map (CreateZoomLevels); before that the game's
+	-- OnCanvasScaleChanged -> GetZoomLevelIndexForScale does ipairs(nil). The extent wraps above are already in place,
+	-- so the widened limits apply on their own as soon as a map is shown; only this nudge is skipped until then.
+	if Ext.margin > 0 and type(c.zoomLevels) == "table" and #c.zoomLevels > 0 and c.GetCanvasScale and c.InstantPanAndZoom and c.targetScrollX and c.targetScrollY then
 		pcall(secure, c.InstantPanAndZoom, c, c:GetCanvasScale(), c.targetScrollX, c.targetScrollY, true)
 	end
 end
@@ -1467,6 +1499,9 @@ function Ext.MarginLines()
 	if Ext.origExtents and c.GetCanvasScale then
 		local ok, a, b, d, e = pcall(Ext.origExtents, c, c:GetCanvasScale())
 		out[#out + 1] = ok and ("game's pan limits at this zoom: x %.3f .. %.3f, y %.3f .. %.3f"):format(a or 0, b or 0, d or 0, e or 0) or ("reading the limits failed: " .. tostring(a))
+		if type(rawget(c, "scrollXExtentsMin")) == "number" then
+			out[#out + 1] = ("limits the game is using now: x %.3f .. %.3f, y %.3f .. %.3f"):format(c.scrollXExtentsMin, c.scrollXExtentsMax or 0, c.scrollYExtentsMin or 0, c.scrollYExtentsMax or 0)
+		end
 	end
 	local names = {}
 	for k, v in pairs(c) do
