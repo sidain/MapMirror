@@ -790,8 +790,21 @@ local HBD_HOOKED = { "AddWorldMapIconMap", "AddWorldMapIconWorld", "RemoveWorldM
 
 -- Any library that looks like HereBeDragons-Pins counts, whatever it is called (an addon may carry
 -- a renamed private copy), and the coordinate maths can come from any copy of HereBeDragons itself.
+-- Older copies expose the tables `worldmapPins` (icon -> { uiMapID, x, y, instanceID }) and `worldmapPinRegistry` (owner -> icons).
+-- Questie 12.21 keeps them private and offers EnumerateRegisteredWorldMapIcons() instead (same icon -> registration pairs,
+-- but no owners, so all of its icons count as Questie's).
 local function LooksLikePinsLib(lib)
-	return type(lib) == "table" and type(lib.worldmapPins) == "table" and type(lib.worldmapPinRegistry) == "table"
+	if type(lib) ~= "table" then return false end
+	if type(lib.worldmapPins) == "table" and type(lib.worldmapPinRegistry) == "table" then return true end
+	return type(lib.EnumerateRegisteredWorldMapIcons) == "function"
+end
+
+-- icon, registration pairs of a pins library, whichever way it offers them
+local function SourceIcons(lib)
+	if type(lib.worldmapPins) == "table" then return pairs(lib.worldmapPins) end
+	local ok, iter, state, first = pcall(lib.EnumerateRegisteredWorldMapIcons)
+	if ok and type(iter) == "function" then return iter, state, first end
+	return pairs({})
 end
 
 local function LooksLikeHBD(lib)
@@ -970,7 +983,7 @@ function MapMirrorHBDProviderMixin:RefreshAllData()
 		local ttIcons = _G.TomTom and source.lib.worldmapPinRegistry and source.lib.worldmapPinRegistry[_G.TomTom]
 		local owners = Ext.IconOwners(source)
 
-		for icon, data in pairs(source.lib.worldmapPins) do
+		for icon, data in SourceIcons(source.lib) do
 			-- icons that belong to exactly this map (the common case: town services, quest givers, nodes)
 			if data.uiMapID == mapID and not (ttIcons and ttIcons[icon])
 				and MapMirrorHBDPinMixin.HasDrawableTexture(icon) then
@@ -4312,6 +4325,9 @@ end
 
 -- Change log: newest first.
 local CHANGELOG = {
+	{ "0.29.1", {
+		"Fix: Questie 12.21 keeps its icon list private (it only offers EnumerateRegisteredWorldMapIcons()), so MapMirror found no Questie icons at all, flight masters and town services included. MapMirror reads them through that function now; older Questie / HereBeDragons copies work as before.",
+	} },
 	{ "0.29.0", {
 		"Pin lists: every icon on the Questie, Naowh Forever, OpenMap, OneForAll, GatherMate2, HandyNotes and Other addons pages now has a tick (shown or not), a size slider and an opacity slider of its own, each with a number box. Changes show at once on the open mirror. \"Reset size and opacity\" and \"Show all\" are above each list.",
 		"New Questie page: its icon kinds with plain names (Quest available, Quest turn-in, Kill objective ...) and a switch for all of Questie's icons.",
@@ -4677,7 +4693,7 @@ local function PrintIcons()
 	for _, source in ipairs(sources) do
 		local total, onMap, drawable, inside, tiny = 0, 0, 0, 0, 0
 		local perMap, sample = {}, nil
-		for icon, data in pairs(source.lib.worldmapPins) do
+		for icon, data in SourceIcons(source.lib) do
 			total = total + 1
 			perMap[data.uiMapID or "none"] = (perMap[data.uiMapID or "none"] or 0) + 1
 			if data.uiMapID == mapID then
