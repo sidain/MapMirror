@@ -65,9 +65,12 @@ local SOURCES = {
 	openmap     = { global = "OpenMap",     saved = "OpenMapDB",     label = "OpenMap" },
 }
 
+-- set while a dungeon lookup runs with the dungeon map source forced to "openmap" / "openmapplus" (dungeonMapSource)
+local dungeonOverride
+
 function OM.SourceKey()
 	local db = DB()
-	local want = db and db.openMapSource or "auto"
+	local want = dungeonOverride or (db and db.openMapSource) or "auto"
 	if SOURCES[want] then return want end
 	if type(_G.OpenMapPlus) == "table" then return "openmapplus" end
 	if type(_G.OpenMap) == "table" then return "openmap" end
@@ -608,22 +611,73 @@ local function OpenMapBossCount(key)
 	return n
 end
 
+-- Where the dungeon pictures come from (setting dungeonMapSource):
+--   auto        the best there is: OpenMap / OpenMapPlus, Dungeon Journal where those have no bosses
+--   openmapplus OpenMapPlus only        openmap  OpenMap only
+--   dj          Dungeon Journal only
+--   client      the game's own dungeon map only: nothing is drawn over it
+OM.DUNGEON_SOURCES = { "auto", "openmapplus", "openmap", "dj", "client" }
+
+function OM.DungeonSourceMode()
+	local db = DB()
+	local want = db and db.dungeonMapSource
+	for _, key in ipairs(OM.DUNGEON_SOURCES) do
+		if key == want then return key end
+	end
+	return "auto"
+end
+
+function OM.SetDungeonSource(key)
+	local db = DB()
+	if not db then return end
+	db.dungeonMapSource = "auto"
+	for _, k in ipairs(OM.DUNGEON_SOURCES) do
+		if k == key then db.dungeonMapSource = k end
+	end
+	OM.floor, OM.autoFloor = {}, {}     -- (a different picture: find the floor again)
+end
+
+-- runs fn(...) with the OpenMap / OpenMapPlus choice forced to the one the dungeon setting names (if it names one)
+local function WithDungeonSource(fn, ...)
+	local mode = OM.DungeonSourceMode()
+	if mode ~= "openmap" and mode ~= "openmapplus" then return fn(...) end
+	local before = dungeonOverride
+	dungeonOverride = mode
+	local result = { pcall(fn, ...) }
+	dungeonOverride = before
+	if not result[1] then error(result[2], 0) end
+	return unpack(result, 2, 4)
+end
+OM.WithDungeonSource = WithDungeonSource
+
+-- Dungeon Journal's floors, boss key, source and bosses for a dungeon, or nil
+local function DJPick(instanceID)
+	local name, spec = DJDungeonFor(instanceID)
+	if spec then
+		local djFloors, djBosses = DJFloors(spec), DJBosses(spec)
+		if djFloors then return djFloors, "dj:" .. name, "dj", djBosses end
+	end
+end
+
 -- floors, boss key, source ("blizzard" | "drawn" | "painted" | "minimap" | "dj"), boss list (only for "dj")
 function OM.FloorsFor(instanceID)
 	if not instanceID then return end
-	local floors, key, source = OM.OpenMapFloorsFor(instanceID)
+	local mode = OM.DungeonSourceMode()
+	if mode == "client" then return end     -- the game's own map, nothing of ours on top
+	if mode == "dj" then return DJPick(instanceID) end
+
+	local floors, key, source = WithDungeonSource(OM.OpenMapFloorsFor, instanceID)
+	if mode ~= "auto" then return floors, key, source end   -- OpenMap or OpenMapPlus, as chosen: no Dungeon Journal fallback
+
 	local db = DB()
 	if db and db.djDungeons == false then return floors, key, source end
 	-- OpenMap with a boss list for this dungeon stays as it was
 	if floors and OpenMapBossCount(key) > 0 then return floors, key, source end
-	local name, spec = DJDungeonFor(instanceID)
-	if spec then
-		local djFloors, djBosses = DJFloors(spec), DJBosses(spec)
-		-- Dungeon Journal's art is used together with its bosses (their positions only fit that art); with
-		-- no bosses of its own it only steps in when OpenMap has no picture of the dungeon at all
-		if djFloors and (#djBosses > 0 or not floors) then
-			return djFloors, "dj:" .. name, "dj", djBosses
-		end
+	local djFloors, djKey, djSource, djBosses = DJPick(instanceID)
+	-- Dungeon Journal's art is used together with its bosses (their positions only fit that art); with
+	-- no bosses of its own it only steps in when OpenMap has no picture of the dungeon at all
+	if djFloors and (#djBosses > 0 or not floors) then
+		return djFloors, djKey, djSource, djBosses
 	end
 	return floors, key, source
 end
@@ -841,7 +895,7 @@ function MapMirrorOpenMapDungeonProviderMixin:RefreshAllData()
 				end
 			end
 		else
-			local list = OpenMapBossList(bossKey)
+			local list = WithDungeonSource(OpenMapBossList, bossKey)
 			if list then
 				for name, place in pairs(list) do
 					if type(place) == "table" and place[1] == index and place[2] and place[3] then

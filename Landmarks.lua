@@ -13,13 +13,15 @@
 local ART = "Interface\\AddOns\\MapMirror\\Art\\"
 local LM_PIN = "MapMirrorLandmarkPinTemplate"
 
+-- group: the old switch of the kind (kept for the counts); style: the kind as the options list it (ships of both sides are
+-- one "ship"), also the key of its size / opacity ("lm:<style>") and of its switch (MapMirrorDB.hiddenLandmarks)
 local KINDS = {
-	flight     = { file = "Interface\\Minimap\\Tracking\\FlightMaster", size = 20, group = "lmFlight",      label = "Flight master" },
-	zeppelin   = { file = ART .. "landmark_zeppelin",                   size = 26, group = "lmTransport",   label = "Zeppelin" },
-	shipA      = { file = ART .. "landmark_ship",                       size = 24, group = "lmTransport",   label = "Ship" },
-	shipH      = { file = ART .. "landmark_ship",                       size = 24, group = "lmTransport",   label = "Ship" },
-	tram       = { file = ART .. "landmark_tram",                       size = 24, group = "lmTransport",   label = "Deeprun Tram" },
-	transition = { file = ART .. "landmark_transition",                 size = 18, group = "lmTransitions", label = "Zone transition" },
+	flight     = { file = "Interface\\Minimap\\Tracking\\FlightMaster", size = 20, group = "lmFlight",      style = "flight",     label = "Flight master" },
+	zeppelin   = { file = ART .. "landmark_zeppelin",                   size = 26, group = "lmTransport",   style = "zeppelin",   label = "Zeppelin" },
+	shipA      = { file = ART .. "landmark_ship",                       size = 24, group = "lmTransport",   style = "ship",       label = "Ship" },
+	shipH      = { file = ART .. "landmark_ship",                       size = 24, group = "lmTransport",   style = "ship",       label = "Ship" },
+	tram       = { file = ART .. "landmark_tram",                       size = 24, group = "lmTransport",   style = "tram",       label = "Deeprun Tram" },
+	transition = { file = ART .. "landmark_transition",                 size = 18, group = "lmTransitions", style = "transition", label = "Zone transition" },
 }
 local SIDE_NAME = { A = "Alliance", H = "Horde" }
 
@@ -89,13 +91,25 @@ end
 
 function MapMirrorLandmarkPinMixin:OnAcquired(entry, x, y, size)
 	self.entry = entry
+	self.mmBase = size
+	self.mmKey = "lm:" .. KINDS[entry.kind].style
 	self:SetPosition(x, y)
-	self:SetSize(size, size)
 	self.icon:SetTexture(KINDS[entry.kind].file)
+	self:ApplyStyle()
+end
+
+-- this kind's own size and opacity: also run again when they change
+function MapMirrorLandmarkPinMixin:ApplyStyle()
+	local base = self.mmBase
+	if not base then return end
+	local size, alpha = MapMirrorPinStyle(self.mmKey)
+	self:SetSize(base * size, base * size)
+	self.icon:SetAlpha(alpha)
 end
 
 function MapMirrorLandmarkPinMixin:OnReleased()
 	self.entry = nil
+	self.mmBase, self.mmKey = nil, nil
 	if MapCanvasPinMixin.OnReleased then
 		MapCanvasPinMixin.OnReleased(self)
 	end
@@ -141,11 +155,13 @@ function MapMirrorLandmarkProviderMixin:RefreshAllData()
 	if not byMap then BuildIndex() end
 	local list = byMap[mapID]
 	if not list then return end
-	local scale = db.landmarkSize or 1
+	local flightScale = db.lmFlightSize or 1      -- flight masters also follow the flight master size on the General page
+	local hidden = db.hiddenLandmarks or {}       -- kinds switched off (OneForAll page)
 	for _, e in ipairs(list) do
 		local kind = KINDS[e.kind]
-		if db[kind.group] ~= false then
-			map:AcquirePin(LM_PIN, e, e.x / 100, e.y / 100, kind.size * scale)
+		if not hidden[kind.style] then
+			local scale = (e.kind == "flight") and flightScale or 1
+			map:AcquirePin(LM_PIN, e, e.x / 100, e.y / 100, kind.size * scale)   -- (the kind's own size is applied by the pin)
 		end
 	end
 end

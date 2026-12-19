@@ -79,11 +79,16 @@ local DEFAULTS = {
 	gatherSource = "auto", -- who supplies the herb / ore spots: auto (Naowh Forever if loaded, else GatherMate2) | naowh | gathermate
 	hiddenTypes  = {},    -- addon icon types switched off on the mirror (key = "Owner|texture"), see the icon-type list
 	hiddenPlugins = {},   -- HandyNotes plugins switched off on the mirror
+	hiddenOwners = {},    -- addons whose copied icons are all switched off (key = "Questie", "GatherMate2", ...)
+	hiddenLandmarks = {}, -- OneForAll landmark kinds switched off (flight, zeppelin, ship, tram, transition)
+	pinStyle     = {},    -- per kind of icon: { size = multiplier, alpha = 0 - 1 }; see MapMirrorPinStyle in Pins.lua for the keys
 	landmarks    = false, -- OneForAll's landmarks (flight masters, ships / zeppelins / tram, zone crossings), data in LandmarkData.lua
 	lmFlight     = true,  -- ... flight masters
 	lmTransport  = true,  -- ... ships, zeppelins, the Deeprun Tram
 	lmTransitions = true, -- ... zone crossings
-	landmarkSize = 1.0,   -- 0.5 - 2.5
+	landmarkSize = 1.0,   -- 0.5 - 2.5   size of ships, zeppelins, the tram and zone crossings
+	flightTypes = {},      -- icon kinds ("Owner|id") marked as flight masters (true) or not (false); unmarked ones are judged by their name
+	lmFlightSize = 1.0,   -- 0.3 - 4     size of the flight master icons (their own setting, apart from the other landmarks)
 	dungeonPos   = true,  -- in a dungeon the game hides: work your position out from flight masters (DungeonLocator.lua)
 	dungeonPosMethod = "auto", -- how: auto (the method that works) | screen (marker positions on the screen) | distance (arrow distances)
 	addonIcons   = true,  -- icons other addons draw via HereBeDragons (Questie, GatherMate, ...)
@@ -106,6 +111,11 @@ local DEFAULTS = {
 	gatherButtons = true, -- two small herb / ore buttons on the mirror that switch those icons on and off
 	centerButton = true,  -- a "center on me" button beside them (shown even without Naowh Forever)
 	gatherButtonSize = 22,   -- 14 - 48 px   (size of every button on the bar)
+	settingsButton = true,  -- a gear button on the mirror that opens these settings
+	settingsButtonCorner = "TOPLEFT", -- its own corner (it is not on the other buttons' bar)
+	settingsButtonX = 6,    -- px in from that corner (-100 - 400)
+	settingsButtonY = 6,
+	settingsButtonSize = 22, -- 14 - 48 px
 	gatherButtonCorner = "BOTTOMLEFT", -- which corner of the mirror the whole bar hugs
 	gatherButtonX = 6,    -- px in from that corner (-100 - 400)
 	gatherButtonY = 6,
@@ -115,6 +125,7 @@ local DEFAULTS = {
 	openMapDungeons = true, -- OpenMap: its floor pictures of the dungeon you're in (only if OpenMap is loaded)
 	openMapBosses   = true, -- ... with its boss markers on them
 	djDungeons      = true, -- Dungeon Journal's map and boss markers for a dungeon OpenMap has no bosses for (only if it is loaded)
+	dungeonMapSource = "auto", -- where the dungeon pictures come from: auto (the best one there is) | openmapplus | openmap | dj (Dungeon Journal) | client (the game's own map, nothing drawn over it)
 	openMapSource   = "auto", -- which map addon supplies fog, dungeon floors and bosses: auto (OpenMapPlus if loaded, else OpenMap) | openmapplus | openmap
 }
 
@@ -149,6 +160,77 @@ BINDING_NAME_MAPMIRROR_CONFIG = "Open MapMirror settings"
 
 local function Print(...)
 	print("|cff33ccffMapMirror|r:", ...)
+end
+
+----------------------------------------------------------------------
+-- per-icon size and opacity (the pin lists on the options pages)
+----------------------------------------------------------------------
+
+-- Changes one field ("size" or "alpha") of a kind's style. A kind left at size 1 and opacity 1 is not stored at all.
+function Ext.PinStyleSet(key, field, value)
+	if not (DB and key) then return end
+	local t = DB.pinStyle[key]
+	if not t then t = {}; DB.pinStyle[key] = t end
+	t[field] = value
+	if (t.size == nil or math.abs(t.size - 1) < 0.001) and (t.alpha == nil or t.alpha >= 0.999) then
+		DB.pinStyle[key] = nil
+	end
+end
+
+-- Providers redraw themselves in one go however many switches were flipped (a list's "Show all" flips dozens).
+local refreshPending, refreshScheduled = {}, false
+function Ext.RefreshSoon(name)
+	refreshPending[name] = true
+	if refreshScheduled then return end
+	refreshScheduled = true
+	C_Timer.After(0.1, function()
+		refreshScheduled = false
+		local list = refreshPending
+		refreshPending = {}
+		for which in pairs(list) do
+			local provider = added[which]
+			local map = provider and provider:GetMap()
+			if map and map:IsShown() then pcall(provider.RefreshAllData, provider) end
+		end
+	end)
+end
+
+-- A kind's size or opacity changed (key; nil = all of them): its pins on the map are restyled in place, once per frame,
+-- without drawing anything again. Our own pins know their key (pin.mmKey) and restyle themselves; HandyNotes' pins are
+-- recognised by their plugin name and changed from outside (MapMirrorStyleForeignPin in Pins.lua).
+local restylePending, restyleScheduled = {}, false
+function Ext.RestyleSoon(key)
+	restylePending[key or "*"] = true
+	if restyleScheduled then return end
+	restyleScheduled = true
+	C_Timer.After(0, function()
+		restyleScheduled = false
+		local keys = restylePending
+		restylePending = {}
+		local all = keys["*"]
+		local map = _G.BattlefieldMapFrame
+		if map and map.EnumerateAllPins then
+			for pin in map:EnumerateAllPins() do
+				local k = pin.mmKey
+				if k then
+					if (all or keys[k]) and pin.ApplyStyle then pcall(pin.ApplyStyle, pin) end
+				else
+					local name = pin.pluginName or pin.plugin
+					if type(name) == "string" and (all or keys["hn:" .. name]) then
+						pcall(MapMirrorStyleForeignPin, pin, "hn:" .. name)
+					end
+				end
+			end
+		end
+		-- the boss markers (children of a dungeon floor) and the route line (dots drawn by one pin) are laid out again
+		if all or keys["om:boss"] then
+			local OM = _G.MapMirrorOpenMap
+			if OM and OM.shown and OM.shown.pin and MapMirrorLayoutBosses then pcall(MapMirrorLayoutBosses, OM.shown.pin) end
+		end
+		if all or keys["naowh:route"] then
+			if Ext.RefreshRoute then pcall(Ext.RefreshRoute) end
+		end
+	end)
 end
 
 local function Note(msg)
@@ -807,10 +889,57 @@ end
 
 -- every kind of icon seen so far: key = "Owner|id" -> { owner, id, atlas, tex, here = how many on the current map }
 Ext.seenTypes = {}
+-- The game hands textures out as file numbers; where it can turn one back into a file name, do (readable labels and
+-- name checks for flight masters).
+function Ext.TextureName(tex)
+	if type(tex) == "string" then return tex end
+	if type(tex) == "number" and C_Texture and C_Texture.GetFilenameFromFileDataID then
+		local ok, name = pcall(C_Texture.GetFilenameFromFileDataID, tex)
+		if ok and type(name) == "string" and name ~= "" then return name end
+	end
+end
+
+-- Questie's own picture names, in words (the file name stays in brackets)
+Ext.QUESTIE_NAMES = {
+	available = "Quest available", available_gray = "Quest available (grey, low level)", complete = "Quest turn-in",
+	incomplete = "Quest in progress", repeatable = "Repeatable quest", repeatable_complete = "Repeatable quest turn-in",
+	eventquest = "Event quest", eventquest_complete = "Event quest turn-in", pvpquest = "PvP quest",
+	pvpquest_complete = "PvP quest turn-in", slay = "Kill objective", loot = "Loot objective", event = "Event objective",
+	object = "Object objective", talk = "Talk objective", interact = "Interact objective", glow = "Highlight glow",
+	node_herb = "Herb node", node_ore = "Ore node", node_fish = "Fishing node", chest = "Treasure chest",
+	mount_up = "Mount up", petbattle = "Pet battle", sod_rune = "Rune",
+}
+
 function Ext.TypeLabel(t)
 	local id = t.id
+	local num = id:match("^tex:(%d+)$")
+	if num then
+		local name = Ext.TextureName(tonumber(num))
+		if name then id = "tex:" .. (name:match("([^\\/]+)$") or name) end
+	end
 	local label = id:gsub("^atlas:", ""):gsub("^tex:", ""):gsub("%.%a+$", "")
+	if t.owner == "Questie" then
+		local friendly = Ext.QUESTIE_NAMES[label:lower()]
+		if friendly then return friendly .. "  (" .. label .. ")" end
+	end
 	return label
+end
+
+-- Is this kind of icon a flight master? A tick on the Icon kinds list decides; otherwise its picture's name does.
+function Ext.IsFlightKind(key, t)
+	local marked = DB and DB.flightTypes and DB.flightTypes[key]
+	if marked ~= nil then return marked end
+	if t.autoFlight == nil then
+		local names = { tostring(t.atlas or ""), tostring(t.id or "") }
+		local file = t.tex ~= nil and Ext.TextureName(t.tex)
+		if file then names[#names + 1] = file end
+		t.autoFlight = false
+		for _, n in ipairs(names) do
+			n = n:lower()
+			if n:find("flight", 1, true) or n:find("taxi", 1, true) then t.autoFlight = true end
+		end
+	end
+	return t.autoFlight
 end
 
 MapMirrorHBDProviderMixin = CreateFromMixins(MapCanvasDataProviderMixin)
@@ -831,6 +960,7 @@ function MapMirrorHBDProviderMixin:RefreshAllData()
 	if not mapID then return end
 	local mgr = map:GetPinFrameLevelsManager()
 	local hidden = DB and DB.hiddenTypes or {}
+	local hiddenOwners = DB and DB.hiddenOwners or {}
 	for _, t in pairs(Ext.seenTypes) do t.here = 0 end
 	-- with GatherMate2 as the gather source, its herb / ore pictures are left out here (the gather provider draws them)
 	local skipGM = (DB and DB.gather and Ext.GatherBackend() == "gathermate") and Ext.GMHerbOreTextures() or nil
@@ -859,10 +989,10 @@ function MapMirrorHBDProviderMixin:RefreshAllData()
 						Ext.seenTypes[key] = seen
 					end
 					seen.here = seen.here + 1
-					local skip = hidden[key]
+					local skip = hidden[key] or hiddenOwners[owner]
 						or (skipGM and owner == "GatherMate2" and tex ~= nil and skipGM[tostring(tex):lower()])
 					if not skip then
-						map:AcquirePin(HBD_PIN, icon, x, y, level)
+						map:AcquirePin(HBD_PIN, icon, x, y, level, Ext.IsFlightKind(key, seen), key)
 					end
 				end
 			end
@@ -1374,6 +1504,7 @@ end
 
 function Ext.SetFollow(on)
 	DB.followPlayer = on and true or false
+	if Ext.ApplyMargin then Ext.ApplyMargin() end   -- (the margin the centring needs follows the switch)
 	Ext.lastInput = 0     -- start centring right away
 	Ext.followMap, Ext.followX, Ext.followZoomed = nil, nil, nil
 end
@@ -1416,11 +1547,98 @@ function Ext.SyncCachedExtents(c)
 	end
 end
 
+-- The game's own flight master pins (FlightMap_FlightPointPinTemplate) get the flight master size too: their scale
+-- is multiplied by lmFlightSize every time the canvas sets it. Run after each provider refresh and by the slider.
+function Ext.IsFlightTemplate(template)
+	if type(template) ~= "string" then return false end
+	local t = template:lower()
+	return (t:find("flight", 1, true) or t:find("taxi", 1, true)) and true or false
+end
+
+-- What a pin's picture is called (its atlas or file name), looking at its own textures and those of its children.
+local function PinPictures(pin)
+	local out = {}
+	local function look(frame)
+		if not frame.GetRegions then return end
+		for _, region in ipairs({ frame:GetRegions() }) do
+			if region.GetObjectType and region:GetObjectType() == "Texture" then
+				local name = (region.GetAtlas and region:GetAtlas()) or (region.GetTexture and region:GetTexture())
+				if name ~= nil then out[#out + 1] = tostring(name) end
+			end
+		end
+	end
+	look(pin)
+	if pin.GetChildren then
+		for _, child in ipairs({ pin:GetChildren() }) do look(child) end
+	end
+	return out
+end
+Ext.PinPictures = PinPictures
+
+function Ext.PinLooksFlight(pin)
+	for _, name in ipairs(PinPictures(pin)) do
+		local n = name:lower()
+		if n:find("flight", 1, true) or n:find("taxi", 1, true) then return true end
+	end
+	return false
+end
+
+-- Flight master pins of anyone's (the game's, HandyNotes plugins', ...) get the flight master size: a pin counts as
+-- one when its template's name or one of its pictures says flight / taxi. Their scale is multiplied by lmFlightSize
+-- every time the canvas sets it. Our own pins (OneForAll landmarks, copies of addon icons) size themselves.
+function Ext.ScaleFlightPins()
+	local map = BattlefieldMapFrame
+	if not (map and type(map.pinPools) == "table") then return end
+	for template, pool in pairs(map.pinPools) do
+		if type(template) == "string" and not template:find("^MapMirror") and pool.EnumerateActive then
+			local byName = Ext.IsFlightTemplate(template)
+			for pin in pool:EnumerateActive() do
+				local flight = byName or Ext.PinLooksFlight(pin)
+				if flight and not pin.mmFlightHooked and pin.ApplyCurrentScale then
+					pin.mmFlightHooked = true
+					hooksecurefunc(pin, "ApplyCurrentScale", function(self)
+						local m = DB and tonumber(DB.lmFlightSize) or 1
+						if self.mmFlight and m ~= 1 then
+							self:SetScale(self:GetScale() * m)
+							if self.ApplyCurrentPosition then self:ApplyCurrentPosition() end
+						end
+					end)
+				end
+				if flight or pin.mmFlight then
+					pin.mmFlight = flight or nil   -- (a pooled pin reused for something else goes back to normal)
+					if pin.ApplyCurrentScale then pcall(pin.ApplyCurrentScale, pin) end
+				end
+			end
+		end
+	end
+end
+
+-- the slider: the game's pins, OneForAll's landmarks and the copies of other addons' icons all take the new size
+function Ext.ApplyFlightSize()
+	pcall(Ext.ScaleFlightPins)
+	local provider = added.landmarks
+	local map = provider and provider:GetMap()
+	if map and map:IsShown() then pcall(provider.RefreshAllData, provider) end
+	MarkHBDDirty()
+end
+
+function Ext.RefreshRoute()
+	local provider = added.route
+	local map = provider and provider:GetMap()
+	if map and map:IsShown() then
+		pcall(provider.RefreshAllData, provider)
+	end
+end
+
 function Ext.ApplyMargin()
 	local map = BattlefieldMapFrame
 	local c = map and map.ScrollContainer
 	if not (c and DB) then return end
-	Ext.margin = math.max(0, tonumber(DB.mapMargin) or 0) / 100
+	local margin = math.max(0, tonumber(DB.mapMargin) or 0) / 100
+	-- To be centred anywhere on the map, even near its edge, the view must be allowed half a map past every edge:
+	-- with Keep me centered on (or after the center button) that much is the least the margin can be.
+	if DB.followPlayer or Ext.centerBoost then margin = math.max(margin, 0.5) end
+	Ext.margin = margin
 	if Ext.marginContainer ~= nil and Ext.marginContainer ~= c then
 		Ext.extentWraps = {}   -- a different container: forget the old one's wraps
 	end
@@ -1535,6 +1753,7 @@ local function CenterOnPlayer()
 	if not (type(x) == "number" and type(y) == "number") or (x == 0 and y == 0) then
 		return Print("the game gives no position for you on this map")
 	end
+	if not Ext.centerBoost then Ext.centerBoost = true; Ext.ApplyMargin() end   -- room to centre near the map's edge
 	local scale = container:GetCanvasScale()
 	local levels = container.zoomLevels
 	if type(levels) == "table" and #levels > 1 and scale <= levels[1].scale + 0.0001 then
@@ -1664,13 +1883,26 @@ local hnHooked, ttHooked
 -- Plugins switched off for the mirror (the icon-type list): the clone skips them when it refreshes a plugin, and
 -- afterwards removes any pin that carries a switched-off plugin's name, whichever way HandyNotes refreshed.
 function Ext.PrunePlugins(self)
-	local hidden = DB and DB.hiddenPlugins
 	local map = self:GetMap()
-	if not (hidden and next(hidden) and map and map.EnumerateAllPins) then return end
+	if not (map and map.EnumerateAllPins) then return end
+	local hidden = DB and DB.hiddenPlugins or {}
+	local styled = false
+	for key in pairs(DB and DB.pinStyle or {}) do
+		if key:find("^hn:") then styled = true; break end
+	end
+	if not (next(hidden) or styled) and not Ext.hnStyled then return end
 	local doomed = {}
 	for pin in map:EnumerateAllPins() do
 		local name = pin.pluginName or pin.plugin
-		if type(name) == "string" and hidden[name] then doomed[#doomed + 1] = pin end
+		if type(name) == "string" then
+			if hidden[name] then
+				doomed[#doomed + 1] = pin
+			else
+				-- this plugin's own size and opacity
+				Ext.hnStyled = true
+				MapMirrorStyleForeignPin(pin, "hn:" .. name)
+			end
+		end
 	end
 	for _, pin in ipairs(doomed) do pcall(map.RemovePin, map, pin) end
 end
@@ -1797,6 +2029,7 @@ function MapMirrorRouteProviderMixin:RefreshAllData()
 			spacing = DB and DB.routeSpacing or 1,
 			walkColor = DB and DB.routeWalkColor or nil,
 			legColor = DB and DB.routeLegColor or nil,
+			alpha = select(2, MapMirrorPinStyle("naowh:route")),
 		})
 	end
 end
@@ -2199,10 +2432,50 @@ local function MakeFollowButton(parent)
 	return b
 end
 
+-- The settings button: a gear on the mirror, in a corner of its own (top left unless moved), that opens these options.
+local settingsButton
+local function ApplySettingsButton()
+	local map = BattlefieldMapFrame
+	if not (map and DB) then return end
+	if not settingsButton then
+		local b = CreateFrame("Button", "MapMirrorSettingsButton", map)
+		b.edge = b:CreateTexture(nil, "BACKGROUND")
+		b.edge:SetAllPoints()
+		b.edge:SetColorTexture(1, 0.82, 0, 0.95)
+		b.icon = b:CreateTexture(nil, "ARTWORK")
+		b.icon:SetPoint("TOPLEFT", 1, -1)
+		b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+		b.icon:SetTexture("Interface\\Icons\\INV_Misc_Gear_01")
+		b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+		b:RegisterForClicks("LeftButtonUp")
+		b:SetScript("OnClick", function() pcall(MapMirror_OpenConfig) end)
+		b:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText("MapMirror settings", 1, 1, 1)
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+		settingsButton = b
+	end
+	if DB.settingsButton == false then settingsButton:Hide() return end
+	local size = Clamp(DB.settingsButtonSize or 22, 14, 48)
+	local corner = GATHER_CORNER_NAME[DB.settingsButtonCorner] and DB.settingsButtonCorner or "TOPLEFT"
+	local x = (DB.settingsButtonX or 6) * (corner:find("RIGHT") and -1 or 1)
+	local y = (DB.settingsButtonY or 6) * (corner:find("TOP") and -1 or 1)
+	settingsButton:SetSize(size, size)
+	settingsButton:SetFrameStrata(map:GetFrameStrata())
+	settingsButton:SetFrameLevel(math.min(map:GetFrameLevel() + 3000, 9000))   -- above the map's pins
+	settingsButton:ClearAllPoints()
+	settingsButton:SetPoint(corner, map, corner, x, y)
+	settingsButton:Show()
+end
+
 -- One bar, one anchor: every button hangs off the same corner / offset, in a row (herb, ore, center on me, keep me centred).
 local function ApplyGatherButtons()
 	local map = BattlefieldMapFrame
 	if not (map and DB) then return end
+	ApplySettingsButton()
 	local g = GatherSource()
 	local gatherOn = DB.gather and Ext.GatherBackend() ~= nil
 	if not gatherBar then
@@ -2602,6 +2875,15 @@ local function Setup()
 	if map.RefreshAlpha then
 		hooksecurefunc(map, "RefreshAlpha", ApplyAlpha)
 	end
+	if map.RefreshAllDataProviders then
+		hooksecurefunc(map, "RefreshAllDataProviders", function() pcall(Ext.ScaleFlightPins) end)
+	end
+	if map.AcquirePin then   -- a flight master pin acquired on its own (a provider refreshing itself) is sized too
+		hooksecurefunc(map, "AcquirePin", function(_, template)
+			if Ext.IsFlightTemplate(template) then pcall(Ext.ScaleFlightPins) end
+		end)
+		map:HookScript("OnShow", function() C_Timer.After(1, function() pcall(Ext.ScaleFlightPins) end) end)
+	end
 
 	InstallTabHandling()
 	map:HookScript("OnShow", KeepOnScreenSoon)   -- re-check the position whenever the map is shown
@@ -2890,7 +3172,7 @@ end
 -- shown (so the labels know which addons are loaded by then) and sits in a scroll frame.
 
 -- A top-down layout: each call places one control under the last and moves the cursor down.
-local PAGE_WIDTH = 330
+local PAGE_WIDTH = 600
 
 local function NewPage(canvas, scrollName)
 	local scroll = CreateFrame("ScrollFrame", scrollName, canvas, "UIPanelScrollFrameTemplate")
@@ -2930,6 +3212,7 @@ local function NewPage(canvas, scrollName)
 			left = tex(-1, 1, 0.82, 0, 0.3),
 			right = tex(-1, 1, 0.82, 0, 0.3),
 		}
+		c.top = top
 		c.fill:SetPoint("TOPLEFT", p, "TOPLEFT", 6, top)
 		c.topLine:SetHeight(1)
 		c.topLine:SetPoint("TOPLEFT", p, "TOPLEFT", 6, top)
@@ -3000,6 +3283,57 @@ local function NewPage(canvas, scrollName)
 		return btn
 	end
 
+	-- A drop-down list. choices() returns { { key = ..., text = ... }, ... }; get() the current key; set(key) is called
+	-- when one is picked. The button reads prefix .. the current choice's text .. suffix(key) (suffix is optional).
+	-- Falls back to a click-to-cycle button where the client has no drop-down template.
+	function page:Dropdown(prefix, choices, get, set, suffix)
+		local widget
+		local function caption()
+			local key = get()
+			local name
+			for _, c in ipairs(choices()) do
+				if c.key == key then name = c.text end
+			end
+			return prefix .. (name or tostring(key)) .. (suffix and suffix(key) or "")
+		end
+		local function refreshCaption()
+			if not widget then return end
+			if widget.OverrideText then widget:OverrideText(caption()) else widget:SetText(caption()) end
+		end
+		local function pick(key)
+			set(key)
+			refreshCaption()
+		end
+
+		local ok, dd = pcall(CreateFrame, "DropdownButton", nil, p, "WowStyle1DropdownTemplate")
+		if ok and dd and dd.SetupMenu then
+			dd:SetWidth(300)
+			dd:SetPoint("TOPLEFT", 14, self.y)
+			dd:SetupMenu(function(_, root)
+				for _, c in ipairs(choices()) do
+					root:CreateRadio(c.text, function(k) return get() == k end, function(k) pick(k) end, c.key)
+				end
+			end)
+			widget = dd
+		else
+			local btn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+			btn:SetSize(300, 22)
+			btn:SetPoint("TOPLEFT", 14, self.y)
+			btn:SetScript("OnClick", function()
+				local list, at = choices(), 1
+				for i, c in ipairs(list) do
+					if c.key == get() then at = i end
+				end
+				pick(list[at % #list + 1].key)
+			end)
+			widget = btn
+		end
+		refreshCaption()
+		controlRefreshers[#controlRefreshers + 1] = refreshCaption
+		self.y = self.y - 36
+		return widget
+	end
+
 	-- a colour swatch with a label: click it to open the colour picker. get() returns r, g, b; set(r, g, b) is called
 	-- with each change.
 	function page:Color(label, get, set)
@@ -3035,6 +3369,350 @@ local function NewPage(canvas, scrollName)
 	function page:Done()
 		CloseCard(self)
 		p:SetHeight(-self.y + 16)
+		if self.afterDone then self.afterDone() end
+	end
+
+	-- A list of icons, each row with a tick (shown or not), a size slider and an opacity slider, in a card of its own.
+	-- fill(api) is called every time the page is shown or the list is refreshed (kinds of addon icons only exist once the
+	-- mirror has drawn them), and says what is in the list:
+	--   api.Head(text)      a heading inside the list
+	--   api.Note(text)      a line of grey text
+	--   api.Row(entry)      one icon: { key = style key, label, atlas / tex (its picture), on(), setOn(v),
+	--                         size = { min, max, get(), set(v) } (omit: the kind's own size multiplier, 0.2 - 4),
+	--                         flight = the seen kind (adds the flight master tick), flightKey, refresh = provider name }
+	--   api.Kinds(filter)   a row for each kind of addon icon the mirror has drawn, filter(owner) -> true to list it
+	--   api.Plugins()       a row for each HandyNotes plugin
+	-- It must be the last thing on a page: the card and the page grow or shrink with the list.
+	-- opts.flightReset: add the "Reset flight master ticks" button.
+	function page:PinList(title, fill, opts)
+		opts = opts or {}
+		self:Header(title)
+		local card = self.card
+		local ROW_W = PAGE_WIDTH - 40
+		local rebuild
+		local current = {}   -- the entries of the rows now shown
+
+		-- three small buttons side by side
+		local function SmallButton(x, text, onClick)
+			local btn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+			btn:SetSize(176, 22)
+			btn:SetPoint("TOPLEFT", x, self.y)
+			btn:SetText(text)
+			btn:SetScript("OnClick", onClick)
+			return btn
+		end
+		SmallButton(14, "Show all", function()
+			for _, e in ipairs(current) do
+				if not e.on() then e.setOn(true) end
+			end
+			rebuild()
+		end)
+		SmallButton(196, "Reset size and opacity", function()
+			for _, e in ipairs(current) do
+				DB.pinStyle[e.key] = nil
+				if e.size and e.size.reset then e.size.reset() end
+			end
+			Ext.RestyleSoon()
+			rebuild()
+		end)
+		SmallButton(378, "Refresh list", function() rebuild() end)
+		self.y = self.y - 30
+		if opts.flightReset then
+			self:Button("Reset flight master ticks", function()
+				wipe(DB.flightTypes)
+				Ext.RefreshSoon("addonIcons")
+				rebuild()
+			end)
+		end
+
+		local topY = self.y
+		local holder = CreateFrame("Frame", nil, p)
+		holder:SetPoint("TOPLEFT", p, "TOPLEFT", 16, topY)
+		holder:SetSize(ROW_W, 10)
+
+		-- column heads
+		local sizeHead = holder:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		sizeHead:SetPoint("TOPLEFT", holder, "TOPLEFT", 238, 0)
+		sizeHead:SetText("Size (x)")
+		local alphaHead = holder:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		alphaHead:SetPoint("TOPLEFT", holder, "TOPLEFT", 380, 0)
+		alphaHead:SetText("Opacity (%)")
+		local showHead = holder:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		showHead:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, 0)
+		showHead:SetText("Show")
+		local HEAD_H = 18
+
+		local rows, heads = {}, {}
+
+		-- one small slider with a number box beside it; which is "size" or "alpha" (the row's entry has sizeGet / sizeSet /
+		-- sizeMin / sizeMax and the same for alpha, all in the units the slider shows)
+		local function MiniSlider(r, which, x, width, step, fmt)
+			local sl = CreateFrame("Slider", nil, r)
+			sl:SetOrientation("HORIZONTAL")
+			sl:SetPoint("LEFT", r, "LEFT", x, 0)
+			sl:SetSize(width, 14)
+			sl:SetValueStep(step)
+			if sl.SetObeyStepOnDrag then sl:SetObeyStepOnDrag(true) end
+			sl:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+			local track = sl:CreateTexture(nil, "BACKGROUND")
+			track:SetColorTexture(1, 1, 1, 0.15)
+			track:SetHeight(4)
+			track:SetPoint("LEFT")
+			track:SetPoint("RIGHT")
+
+			local box = CreateFrame("EditBox", nil, r, "InputBoxTemplate")
+			box:SetSize(38, 18)
+			box:SetPoint("LEFT", sl, "RIGHT", 8, 0)
+			box:SetAutoFocus(false)
+			box:SetMaxLetters(7)
+			box:SetJustifyH("CENTER")
+
+			local function show()
+				local e = r.entry
+				if e and not box:HasFocus() then box:SetText(string.format(fmt, e[which .. "Get"]())) end
+			end
+			sl:SetScript("OnValueChanged", function(_, v)
+				local e = r.entry
+				if r.loading or not e then return end
+				e[which .. "Set"](v)
+				if not box:HasFocus() then box:SetText(string.format(fmt, v)) end
+			end)
+			local function commit()
+				local e = r.entry
+				if not e then return end
+				local n = tonumber((box:GetText() or ""):gsub(",", "."):match("^%s*(.-)%s*$"))
+				if n then
+					n = math.max(n, e[which .. "Min"])
+					if which == "alpha" then n = math.min(n, 100) end   -- (size may go past the slider's end; opacity can't)
+					r.loading = true
+					sl:SetValue(n)
+					r.loading = false
+					e[which .. "Set"](n)
+				end
+				box:SetText(string.format(fmt, e[which .. "Get"]()))
+			end
+			box:SetScript("OnEnterPressed", function(self) commit(); self:ClearFocus() end)
+			box:SetScript("OnEditFocusLost", function() commit() end)
+			box:SetScript("OnEscapePressed", function(self) show(); self:ClearFocus() end)
+			sl.box, sl.fmt = box, fmt
+			return sl
+		end
+
+		local function Row(i)
+			local r = rows[i]
+			if r then return r end
+			r = CreateFrame("Frame", nil, holder)
+			r:SetSize(ROW_W, 22)
+			r.cb = CreateFrame("CheckButton", nil, r)
+			r.cb:SetSize(22, 22)
+			r.cb:SetPoint("LEFT", 0, 0)
+			r.cb:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+			r.cb:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+			r.cb:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+			r.cb:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+			r.icon = r:CreateTexture(nil, "ARTWORK")
+			r.icon:SetSize(16, 16)
+			r.icon:SetPoint("LEFT", r.cb, "RIGHT", 4, 0)
+			r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			r.text:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
+			r.text:SetWidth(176)
+			r.text:SetJustifyH("LEFT")
+			r.text:SetWordWrap(false)
+			r.sizeSl = MiniSlider(r, "size", 238, 92, 0.05, "%.2f")
+			r.alphaSl = MiniSlider(r, "alpha", 380, 92, 1, "%d")
+			-- the flight master tick (kinds of addon icons only)
+			r.fm = CreateFrame("CheckButton", nil, r)
+			r.fm:SetSize(22, 22)
+			r.fm:SetPoint("RIGHT", r, "RIGHT", -2, 0)
+			r.fm:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+			r.fm:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+			r.fm:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+			r.fm:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+			r.fm:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+				GameTooltip:SetText("Flight master size", 1, 1, 1)
+				GameTooltip:AddLine("Size this kind with the flight master size slider on the General page.", 0.8, 0.8, 0.8, true)
+				GameTooltip:Show()
+			end)
+			r.fm:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			rows[i] = r
+			return r
+		end
+		local function Head(i)
+			local h = heads[i]
+			if h then return h end
+			h = holder:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+			heads[i] = h
+			return h
+		end
+
+		-- the default size / opacity accessors of an entry: the kind's own style under its key
+		local function Complete(e)
+			local key = e.key
+			if e.size then
+				e.sizeGet, e.sizeSet, e.sizeMin, e.sizeMax = e.size.get, e.size.set, e.size.min or 0.2, e.size.max or 4
+			else
+				e.sizeGet = function() return (MapMirrorPinStyle(key)) end
+				e.sizeSet = function(v)
+					Ext.PinStyleSet(key, "size", math.max(0.05, v))
+					Ext.RestyleSoon(key)
+				end
+				e.sizeMin, e.sizeMax = 0.2, 4
+			end
+			e.alphaGet = function() return math.floor(select(2, MapMirrorPinStyle(key)) * 100 + 0.5) end
+			e.alphaSet = function(v)
+				Ext.PinStyleSet(key, "alpha", math.max(0, math.min(100, v)) / 100)
+				Ext.RestyleSoon(key)
+			end
+			e.alphaMin, e.alphaMax = 0, 100
+			return e
+		end
+
+		rebuild = function()
+			for _, r in ipairs(rows) do r:Hide(); r.entry = nil end
+			for _, h in ipairs(heads) do h:Hide() end
+			wipe(current)
+			local y, ri, hi = -HEAD_H - 4, 0, 0
+
+			local api = {}
+			function api.Head(text)
+				hi = hi + 1
+				local h = Head(hi)
+				h:ClearAllPoints()
+				h:SetPoint("TOPLEFT", holder, "TOPLEFT", 2, y - 6)
+				h:SetText(text)
+				h:Show()
+				y = y - 28
+			end
+			function api.Note(text)
+				ri = ri + 1
+				local r = Row(ri)
+				r:ClearAllPoints()
+				r:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, y)
+				r.entry = nil
+				r.cb:Hide(); r.fm:Hide(); r.icon:SetTexture(nil)
+				r.sizeSl:Hide(); r.sizeSl.box:Hide(); r.alphaSl:Hide(); r.alphaSl.box:Hide()
+				r.text:SetWidth(ROW_W)
+				r.text:SetText(text)
+				r:Show()
+				y = y - 22
+			end
+			function api.Row(entry)
+				local e = Complete(entry)
+				current[#current + 1] = e
+				ri = ri + 1
+				local r = Row(ri)
+				r:ClearAllPoints()
+				r:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, y)
+				r.entry = e
+				r.text:SetWidth(176)
+				r.text:SetText(e.label)
+				r.icon:SetTexCoord(0, 1, 0, 1)
+				r.icon:SetTexture(nil)
+				if e.atlas then pcall(r.icon.SetAtlas, r.icon, e.atlas)
+				elseif e.tex ~= nil then pcall(r.icon.SetTexture, r.icon, e.tex) end
+
+				r.cb:Show()
+				r.cb:SetChecked(e.on())
+				r.cb:SetScript("OnClick", function(self)
+					e.setOn(self:GetChecked() and true or false)
+					local dim = self:GetChecked() and 1 or 0.45
+					r.sizeSl:SetAlpha(dim); r.alphaSl:SetAlpha(dim)
+				end)
+				local dim = e.on() and 1 or 0.45
+				r.sizeSl:SetAlpha(dim); r.alphaSl:SetAlpha(dim)
+
+				r.loading = true
+				r.sizeSl:Show(); r.sizeSl.box:Show()
+				r.sizeSl:SetMinMaxValues(e.sizeMin, e.sizeMax)
+				r.sizeSl:SetValue(e.sizeGet())
+				r.sizeSl.box:SetText(string.format(r.sizeSl.fmt, e.sizeGet()))
+				r.alphaSl:Show(); r.alphaSl.box:Show()
+				r.alphaSl:SetMinMaxValues(e.alphaMin, e.alphaMax)
+				r.alphaSl:SetValue(e.alphaGet())
+				r.alphaSl.box:SetText(string.format(r.alphaSl.fmt, e.alphaGet()))
+				r.loading = false
+
+				if e.flight then
+					r.fm:Show()
+					r.fm:SetChecked(Ext.IsFlightKind(e.flightKey, e.flight))
+					r.fm:SetScript("OnClick", function(self)
+						DB.flightTypes[e.flightKey] = self:GetChecked() and true or false
+						Ext.RefreshSoon("addonIcons")
+					end)
+				else
+					r.fm:Hide()
+				end
+				r:Show()
+				y = y - 24
+			end
+			function api.Kinds(filter, emptyText)
+				local owners, byOwner = {}, {}
+				for key, t in pairs(Ext.seenTypes) do
+					if not filter or filter(tostring(t.owner)) then
+						if not byOwner[t.owner] then byOwner[t.owner] = {}; owners[#owners + 1] = t.owner end
+						table.insert(byOwner[t.owner], { key = key, t = t })
+					end
+				end
+				table.sort(owners)
+				local count = 0
+				for _, o in ipairs(owners) do
+					api.Head(o)
+					local list = byOwner[o]
+					table.sort(list, function(a, b) return Ext.TypeLabel(a.t) < Ext.TypeLabel(b.t) end)
+					for _, item in ipairs(list) do
+						count = count + 1
+						local key, t = item.key, item.t
+						api.Row({
+							key = key, label = ("%s  (%d)"):format(Ext.TypeLabel(t), t.here or 0),
+							atlas = t.atlas, tex = t.tex, flight = t, flightKey = key,
+							on = function() return not DB.hiddenTypes[key] end,
+							setOn = function(v) DB.hiddenTypes[key] = (not v) or nil; Ext.RefreshSoon("addonIcons") end,
+						})
+					end
+				end
+				if count == 0 then
+					api.Note(emptyText or "Nothing seen yet: open the mirror on a zone with icons, then press Refresh list.")
+				end
+			end
+			function api.Plugins()
+				local count = 0
+				for _, name in ipairs(Ext.HandyNotesPluginNames()) do
+					count = count + 1
+					api.Row({
+						key = "hn:" .. name, label = name,
+						on = function() return not DB.hiddenPlugins[name] end,
+						setOn = function(v) DB.hiddenPlugins[name] = (not v) or nil; Ext.RefreshSoon("handyNotes") end,
+					})
+				end
+				if count == 0 then api.Note("No HandyNotes plugins found (is HandyNotes loaded?).") end
+			end
+
+			fill(api)
+
+			holder:SetHeight(math.max(10, -y))
+			-- the card and the page follow the list
+			local bottom = topY + y - 8
+			if card and card.top then
+				card.fill:ClearAllPoints()
+				card.fill:SetPoint("TOPLEFT", p, "TOPLEFT", 6, card.top)
+				card.fill:SetPoint("BOTTOMRIGHT", p, "TOPRIGHT", -6, bottom)
+				card.bottomLine:ClearAllPoints()
+				card.bottomLine:SetPoint("TOPLEFT", p, "TOPLEFT", 6, bottom)
+				card.bottomLine:SetPoint("TOPRIGHT", p, "TOPRIGHT", -6, bottom)
+				card.left:ClearAllPoints()
+				card.left:SetPoint("TOPLEFT", p, "TOPLEFT", 6, card.top)
+				card.left:SetPoint("BOTTOMLEFT", p, "TOPLEFT", 6, bottom)
+				card.right:ClearAllPoints()
+				card.right:SetPoint("TOPRIGHT", p, "TOPRIGHT", -6, card.top)
+				card.right:SetPoint("BOTTOMRIGHT", p, "TOPRIGHT", -6, bottom)
+			end
+			p:SetHeight(-(bottom - 14) + 16)
+		end
+		self.y = topY - 40          -- (the real size comes from rebuild, after Done)
+		self.afterDone = rebuild
+		p:HookScript("OnShow", rebuild)
+		controlRefreshers[#controlRefreshers + 1] = rebuild
 	end
 
 	return page
@@ -3048,6 +3726,140 @@ end
 local function SyncKey(key, value)
 	local map = Setup()
 	if map then SyncExternal(map, key, value); RefreshProviders(map) end
+end
+
+-- Cards that sit on the General page, one function each (they were on the Naowh Forever page / Misc).
+local function AddRouteOptions(pg)
+	pg:Header("Route line")
+	pg:Note("The dotted path to your waypoint (Journeys).")
+	pg:Check(ExternalLabel("route", "Show the route line"),
+		function() return DB.route end,
+		function(v) DB.route = v; SyncKey("route", v) end)
+	pg:Slider("Dot size", 0.5, 3.0, 0.1, "%.1fx",
+		function() return DB.routeSize end,
+		function(v) DB.routeSize = v; Ext.RefreshRoute() end, true)
+	pg:Slider("Spacing", 0.2, 3.0, 0.05, "%.2fx",
+		function() return DB.routeSpacing end,
+		function(v) DB.routeSpacing = v; Ext.RefreshRoute() end, true)
+	pg:Color("Walking colour (automatic until you pick one)",
+		function()
+			local c = DB.routeWalkColor or MapMirrorRoutePinMixin.DefaultWalkColor()
+			return c[1], c[2], c[3]
+		end,
+		function(r, g, b) DB.routeWalkColor = { r, g, b }; Ext.RefreshRoute() end)
+	pg:Color("Flights, ships, portals (automatic until you pick one)",
+		function()
+			local c = DB.routeLegColor or { 1, 1, 1 }
+			return c[1], c[2], c[3]
+		end,
+		function(r, g, b) DB.routeLegColor = { r, g, b }; Ext.RefreshRoute() end)
+	pg:Button("Reset route look", function()
+		DB.routeSize, DB.routeSpacing = DEFAULTS.routeSize, DEFAULTS.routeSpacing
+		DB.routeWalkColor, DB.routeLegColor = false, false
+		Ext.RefreshRoute()
+		RefreshControls()
+	end)
+end
+
+local function AddGatherOptions(pg)
+	pg:Header("Gather icons")
+	pg:Note("Herb and vein icons from Naowh's Glimmer (the ones it puts on the minimap) or from GatherMate2's saved nodes. Only the data is used; these switches are MapMirror's own.")
+	pg:Check(ExternalLabel("gather", "Show gather icons"),
+		function() return DB.gather end,
+		function(v) SetGatherMaster(v) end)
+	pg:Sub("Show")
+	pg:Check("Herbs",
+		function() return DB.gatherHerbs end,
+		function(v) DB.gatherHerbs = v; MarkGatherDirty(); ApplyGatherButtons() end)
+	pg:Check("Ore",
+		function() return DB.gatherOre end,
+		function(v) DB.gatherOre = v; MarkGatherDirty(); ApplyGatherButtons() end)
+	pg:Sub("Look")
+	pg:Slider("Icon size", 0.3, 3.0, 0.05, "%.2f",
+		function() return DB.gatherSize end,
+		function(v) DB.gatherSize = v; MarkGatherDirty() end)
+end
+
+local function AddButtonOptions(pg)
+	pg:Header("Buttons")
+	pg:Note("A row of small buttons on the mirror, all hung from one anchor: herb and ore (switch those icons on and off), center on me, and keep me centered (follows you; it waits the number of seconds below after you drag or zoom the map yourself). Each can be switched off here. Size and position below apply to all of them.")
+	pg:Check("Herb button",
+		function() return DB.btnHerb ~= false end,
+		function(v) DB.btnHerb = v; ApplyGatherButtons() end)
+	pg:Check("Ore button",
+		function() return DB.btnOre ~= false end,
+		function(v) DB.btnOre = v; ApplyGatherButtons() end)
+	pg:Check("Center on me button",
+		function() return DB.centerButton end,
+		function(v) DB.centerButton = v; ApplyGatherButtons() end)
+	pg:Check("Keep me centered button",
+		function() return DB.btnFollow ~= false end,
+		function(v) DB.btnFollow = v; ApplyGatherButtons() end)
+	pg:Check("Dungeon floor arrows",
+		function() return DB.btnFloors ~= false end,
+		function(v)
+			DB.btnFloors = v
+			local OM = _G.MapMirrorOpenMap
+			if OM and OM.StepFloor then OM.StepFloor(0) end
+		end)
+	pg:Check("Keep me centered (on / off)",
+		function() return DB.followPlayer end,
+		function(v) Ext.SetFollow(v); ApplyGatherButtons() end)
+	pg:Slider("Keep centered: wait after I move the map (seconds)", 3, 120, 1, "%d",
+		function() return DB.followTimeout end,
+		function(v) DB.followTimeout = math.max(0, v) end)
+	pg:Slider("Button size", 14, 48, 1, "%d",
+		function() return DB.gatherButtonSize end,
+		function(v) DB.gatherButtonSize = v; ApplyGatherButtons() end)
+	pg:Sub("Anchor")
+	pg:Dropdown("Corner: ",
+		function()
+			local list = {}
+			for _, corner in ipairs(GATHER_CORNERS) do list[#list + 1] = { key = corner, text = GATHER_CORNER_NAME[corner] } end
+			return list
+		end,
+		function() return DB.gatherButtonCorner end,
+		function(key)
+			DB.gatherButtonCorner = key
+			ApplyGatherButtons()
+		end)
+	pg:Slider("In from the side", -100, 400, 1, "%d",
+		function() return DB.gatherButtonX end,
+		function(v) DB.gatherButtonX = v; ApplyGatherButtons() end)
+	pg:Slider("In from the top / bottom", -100, 400, 1, "%d",
+		function() return DB.gatherButtonY end,
+		function(v) DB.gatherButtonY = v; ApplyGatherButtons() end)
+
+	pg:Header("Settings button")
+	pg:Note("A gear on the mirror that opens these settings. It has its own corner, so it doesn't sit on the row of buttons above.")
+	pg:Check("Show the settings button",
+		function() return DB.settingsButton ~= false end,
+		function(v) DB.settingsButton = v; ApplySettingsButton() end)
+	pg:Slider("Settings button size", 14, 48, 1, "%d",
+		function() return DB.settingsButtonSize end,
+		function(v) DB.settingsButtonSize = v; ApplySettingsButton() end)
+	pg:Dropdown("Corner: ",
+		function()
+			local list = {}
+			for _, corner in ipairs(GATHER_CORNERS) do list[#list + 1] = { key = corner, text = GATHER_CORNER_NAME[corner] } end
+			return list
+		end,
+		function() return DB.settingsButtonCorner end,
+		function(key) DB.settingsButtonCorner = key; ApplySettingsButton() end)
+	pg:Slider("Settings button: in from the side", -100, 400, 1, "%d",
+		function() return DB.settingsButtonX end,
+		function(v) DB.settingsButtonX = v; ApplySettingsButton() end)
+	pg:Slider("Settings button: in from the top / bottom", -100, 400, 1, "%d",
+		function() return DB.settingsButtonY end,
+		function(v) DB.settingsButtonY = v; ApplySettingsButton() end)
+end
+
+local function AddBagBarOptions(pg)
+	pg:Header("Bag bar")
+	pg:Slider("Size (times the Edit Mode size)", 0.5, 2.5, 0.05, "%.2f",
+		function() return DB.bagBarScale end,
+		function(v) DB.bagBarScale = math.max(0.1, v); ApplyBagBar() end, true)
+	pg:Note("Multiplies the bag bar's Edit Mode size (its Size slider there keeps working; this goes on top, so the two together give the real size). 1 leaves it as Edit Mode has it. The box takes any value, even outside the slider.")
 end
 
 -- General: everything that doesn't belong to another addon.
@@ -3069,7 +3881,7 @@ local function BuildGeneralPage(canvas)
 	pg:Slider("Margin around the map (% of the map)", 0, 100, 1, "%d",
 		function() return DB.mapMargin end,
 		function(v) DB.mapMargin = math.max(0, v); Ext.ApplyMargin() end)
-	pg:Note("How far past each edge of the map you can move it, so the edge can be brought away from the border of the window. 0 turns it off. The box takes any number.")
+	pg:Note("How far past each edge of the map you can move it, so the edge can be brought away from the border of the window. 0 turns it off. The box takes any number. Keep me centered (and the center button) widen it to at least 50% so you can be centered even at the map's edge.")
 	pg:Check("Background behind the margin",
 		function() return DB.marginBg ~= false end,
 		function(v) DB.marginBg = v; Ext.ApplyMarginBg() end)
@@ -3140,133 +3952,161 @@ local function BuildGeneralPage(canvas)
 		function() return DB.instanceMaps end,
 		function(v) DB.instanceMaps = v; FollowPlayer() end)
 
-	pg:Header("Unexplored areas")
-	local fogBtn
-	local function fogLabel()
-		local src = FogSourceInfo(DB.fogSource) or FOG_SOURCES[1]
-		fogBtn:SetText("Drawn by: " .. src.label)
-	end
-	fogBtn = pg:Button("", function()
-		local list = AvailableFogSources()
-		local nextIndex = 1
-		for i, src in ipairs(list) do
-			if src.key == DB.fogSource then nextIndex = i % #list + 1 end
-		end
-		SetFogSource(list[nextIndex].key)
-		fogLabel()
-	end)
-	fogLabel()
-	controlRefreshers[#controlRefreshers + 1] = fogLabel
-	pg:Note("Click to cycle through what can draw them: Veilmap, OpenMap, Naowh Forever, Questie, MapMirror's own dimming, or nothing.")
+	pg:Header("Flight masters")
+	pg:Slider("Flight master icon size", 0.3, 4, 0.05, "%.2f",
+		function() return DB.lmFlightSize end,
+		function(v) DB.lmFlightSize = math.max(0.1, v); Ext.ApplyFlightSize() end, true)
+	pg:Note("Sizes every flight master icon on the mirror, whoever draws it: the game's own, OneForAll's landmarks and the icons other addons (Questie, HandyNotes ...) put there. Switching OneForAll's landmarks on or off is on the OneForAll page.")
+
+	AddRouteOptions(pg)
+	AddGatherOptions(pg)
+	AddButtonOptions(pg)
+	AddBagBarOptions(pg)
 
 	pg:Done()
 end
 
--- Naowh Forever: the route line, the gather icons and their buttons.
-local function BuildNaowhPage(canvas)
-	local pg = NewPage(canvas, "MapMirrorOptionsScrollNaowh")
+-- Sources: every "who supplies this?" choice in one place.
+local function BuildSourcesPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollSources")
+	pg:Note("Where each kind of picture or icon comes from. Automatic picks the best one that is loaded; the current pick is shown in brackets.")
 
-	if not (RouteSource() or GatherSource() or Ext.GatherMateSource()) then
-		pg:Note("Neither Naowh Forever nor GatherMate2 is loaded, so nothing on this page does anything yet.")
-	end
-
-	pg:Header("Route line")
-	pg:Note("The dotted path to your waypoint (Journeys).")
-	pg:Check(ExternalLabel("route", "Show the route line"),
-		function() return DB.route end,
-		function(v) DB.route = v; SyncKey("route", v) end)
-	pg:Button("Colour, size, spacing...", MapMirror_OpenRouteConfig)
+	pg:Header("Unexplored areas")
+	pg:Dropdown("Drawn by: ",
+		function()
+			local list = {}
+			for _, src in ipairs(AvailableFogSources()) do list[#list + 1] = { key = src.key, text = src.label } end
+			return list
+		end,
+		function() return DB.fogSource end,
+		function(key) SetFogSource(key) end)
+	pg:Note("What can draw the unexplored areas: Veilmap, OpenMap, Naowh Forever, Questie, MapMirror's own dimming, or nothing.")
 
 	pg:Header("Gather icons")
-	pg:Note("Herb and vein icons from Naowh's Glimmer (the ones it puts on the minimap) or from GatherMate2's saved nodes. Only the data is used; these switches are MapMirror's own.")
-	local sourceBtn
+	pg:Note("Herb and vein icons from Naowh's Glimmer (the ones it puts on the minimap) or from GatherMate2's saved nodes. Only the data is used; the switches for them are on the General page.")
 	local SOURCE_NAME = { auto = "Automatic", naowh = "Naowh Forever", gathermate = "GatherMate2" }
-	local function sourceLabel()
-		local b = Ext.GatherBackend()
-		sourceBtn:SetText("Source: " .. (SOURCE_NAME[DB.gatherSource] or "Automatic")
-			.. (b and DB.gatherSource == "auto" and (" (" .. SOURCE_NAME[b] .. ")") or ""))
+	pg:Dropdown("Source: ",
+		function()
+			return { { key = "auto", text = SOURCE_NAME.auto }, { key = "naowh", text = SOURCE_NAME.naowh },
+				{ key = "gathermate", text = SOURCE_NAME.gathermate } }
+		end,
+		function() return DB.gatherSource or "auto" end,
+		function(key)
+			DB.gatherSource = key
+			MarkGatherDirty(); ApplyGatherButtons(); MarkHBDDirty()
+		end,
+		function(key)
+			local b = Ext.GatherBackend()
+			return (b and key == "auto") and (" (" .. SOURCE_NAME[b] .. ")") or ""
+		end)
+
+	pg:Header("OpenMap / OpenMapPlus")
+	pg:Note("Which addon supplies the unexplored-area pictures, the dungeon floors and the boss places. Automatic takes OpenMapPlus when it is loaded and OpenMap otherwise.")
+	pg:Dropdown("Use: ",
+		function()
+			return { { key = "auto", text = "Automatic" }, { key = "openmapplus", text = "OpenMapPlus" }, { key = "openmap", text = "OpenMap" } }
+		end,
+		function() return DB.openMapSource or "auto" end,
+		function(key)
+			local OM = _G.MapMirrorOpenMap
+			if OM and OM.SetSource then OM.SetSource(key) else DB.openMapSource = key end
+			local map = Setup()
+			if map then SyncOpenMap(map); RefreshProviders(map) end
+		end,
+		function(key)
+			local OM = _G.MapMirrorOpenMap
+			local using = OM and OM.SourceLabel and OM.SourceLabel()
+			return (using and key == "auto") and (" (" .. using .. ")") or ""
+		end)
+
+	pg:Header("Dungeon maps")
+	pg:Note("Where the dungeon pictures come from. Automatic uses the best one there is: OpenMap / OpenMapPlus, then Dungeon Journal where those have no bosses, then the game's own map. The others use only the one you pick; if it has nothing for a dungeon, the game's own map shows. \"Game's own map\" draws nothing over it.")
+	pg:Dropdown("Dungeon maps from: ",
+		function()
+			return { { key = "auto", text = "Automatic" }, { key = "openmapplus", text = "OpenMapPlus" }, { key = "openmap", text = "OpenMap" },
+				{ key = "dj", text = "Dungeon Journal" }, { key = "client", text = "Game's own map" } }
+		end,
+		function()
+			local OM = _G.MapMirrorOpenMap
+			return OM and OM.DungeonSourceMode and OM.DungeonSourceMode() or DB.dungeonMapSource or "auto"
+		end,
+		function(key)
+			local OM = _G.MapMirrorOpenMap
+			if not (OM and OM.SetDungeonSource) then return end
+			OM.SetDungeonSource(key)
+			local map = Setup()
+			if map then SyncOpenMap(map); RefreshProviders(map) end
+		end,
+		function(key)
+			local OM = _G.MapMirrorOpenMap
+			if key ~= "auto" or not (OM and OM.shown and OM.shown.source) then return "" end
+			local now = OM.shown.source == "dj" and "Dungeon Journal" or (OM.SourceLabel and OM.SourceLabel()) or "OpenMap"
+			return " (now " .. now .. ")"
+		end)
+
+	pg:Done()
+end
+
+-- Herb and ore rows of a pin list; `source` is "naowh" or "gathermate" (they have a style of their own each: the source that
+-- draws the icons decides which one is used). The two switches are the ones on the General page.
+function Ext.GatherRows(api, source, heading)
+	api.Head(heading)
+	for _, kind in ipairs({ "herb", "ore" }) do
+		api.Row({
+			key = "gather:" .. source .. ":" .. kind,
+			label = kind == "herb" and "Herbs" or "Ore veins",
+			tex = SpellIcon(Ext.GATHER_BUTTON_SPELL_IDS[kind]) or Ext.GATHER_BUTTON_FALLBACK_ICONS[kind],
+			on = function() return (kind == "herb" and DB.gatherHerbs or kind == "ore" and DB.gatherOre) and true or false end,
+			setOn = function(v)
+				if kind == "herb" then DB.gatherHerbs = v else DB.gatherOre = v end
+				MarkGatherDirty(); ApplyGatherButtons()
+			end,
+		})
 	end
-	sourceBtn = pg:Button("", function()
-		local order = { "auto", "naowh", "gathermate" }
-		local at = 1
-		for i, v in ipairs(order) do if v == DB.gatherSource then at = i end end
-		DB.gatherSource = order[at % #order + 1]
-		sourceLabel()
-		MarkGatherDirty(); ApplyGatherButtons(); MarkHBDDirty()
-	end)
-	sourceLabel()
-	controlRefreshers[#controlRefreshers + 1] = sourceLabel
-	pg:Check(ExternalLabel("gather", "Show gather icons"),
-		function() return DB.gather end,
-		function(v) SetGatherMaster(v) end)
-	pg:Sub("Show")
-	pg:Check("Herbs",
-		function() return DB.gatherHerbs end,
-		function(v) DB.gatherHerbs = v; MarkGatherDirty(); ApplyGatherButtons() end)
-	pg:Check("Ore",
-		function() return DB.gatherOre end,
-		function(v) DB.gatherOre = v; MarkGatherDirty(); ApplyGatherButtons() end)
-	pg:Sub("Look")
-	pg:Check("Colour by skill-up chance (Naowh source only)",
+end
+
+-- Naowh Forever: what is specific to it.
+local function BuildNaowhPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollNaowh")
+	if not (RouteSource() or GatherSource()) then
+		pg:Note("Naowh Forever isn't loaded, so nothing on this page does anything yet.")
+	end
+	pg:Header("Naowh Forever")
+	pg:Note("MapMirror can draw Naowh's Journeys route and the herb and vein icons from its Glimmer. Below, every icon has its own tick, size and opacity. The master switches for the route line and the gather icons, and the buttons on the mirror, are on the General page; where the gather data comes from is on the Sources page.")
+	pg:Check("Colour gather icons by skill-up chance",
 		function() return DB.gatherSkillColors end,
 		function(v) DB.gatherSkillColors = v; MarkGatherDirty() end)
-	pg:Slider("Icon size", 0.3, 3.0, 0.05, "%.2f",
-		function() return DB.gatherSize end,
-		function(v) DB.gatherSize = v; MarkGatherDirty() end)
-
-	pg:Header("Buttons")
-	pg:Note("A row of small buttons on the mirror, all hung from one anchor: herb and ore (switch those icons on and off), center on me, and keep me centered (follows you; it waits the number of seconds below after you drag or zoom the map yourself). Each can be switched off here. Size and position below apply to all of them.")
-	pg:Check("Herb button",
-		function() return DB.btnHerb ~= false end,
-		function(v) DB.btnHerb = v; ApplyGatherButtons() end)
-	pg:Check("Ore button",
-		function() return DB.btnOre ~= false end,
-		function(v) DB.btnOre = v; ApplyGatherButtons() end)
-	pg:Check("Center on me button",
-		function() return DB.centerButton end,
-		function(v) DB.centerButton = v; ApplyGatherButtons() end)
-	pg:Check("Keep me centered button",
-		function() return DB.btnFollow ~= false end,
-		function(v) DB.btnFollow = v; ApplyGatherButtons() end)
-	pg:Check("Dungeon floor arrows",
-		function() return DB.btnFloors ~= false end,
-		function(v)
-			DB.btnFloors = v
-			local OM = _G.MapMirrorOpenMap
-			if OM and OM.StepFloor then OM.StepFloor(0) end
-		end)
-	pg:Check("Keep me centered (on / off)",
-		function() return DB.followPlayer end,
-		function(v) Ext.SetFollow(v); ApplyGatherButtons() end)
-	pg:Slider("Keep centered: wait after I move the map (seconds)", 3, 120, 1, "%d",
-		function() return DB.followTimeout end,
-		function(v) DB.followTimeout = math.max(0, v) end)
-	pg:Slider("Button size", 14, 48, 1, "%d",
-		function() return DB.gatherButtonSize end,
-		function(v) DB.gatherButtonSize = v; ApplyGatherButtons() end)
-	pg:Sub("Anchor")
-	local cornerBtn
-	local function cornerLabel()
-		cornerBtn:SetText("Corner: " .. (GATHER_CORNER_NAME[DB.gatherButtonCorner] or "Bottom left"))
-	end
-	cornerBtn = pg:Button("", function()
-		local at = 1
-		for i, corner in ipairs(GATHER_CORNERS) do
-			if corner == DB.gatherButtonCorner then at = i end
-		end
-		DB.gatherButtonCorner = GATHER_CORNERS[at % #GATHER_CORNERS + 1]
-		cornerLabel()
-		ApplyGatherButtons()
+	pg:PinList("Naowh Forever pins", function(api)
+		Ext.GatherRows(api, "naowh", "Gather icons (Glimmer)")
+		api.Head("Route line (Journeys)")
+		api.Row({
+			key = "naowh:route", label = "Dotted route to your waypoint", tex = "Interface\\Icons\\INV_Misc_Map_01",
+			on = function() return DB.route and true or false end,
+			setOn = function(v) DB.route = v; SyncKey("route", v) end,
+			size = { min = 0.5, max = 3, get = function() return DB.routeSize end,
+				set = function(v) DB.routeSize = math.max(0.1, v); Ext.RefreshRoute() end,
+				reset = function() DB.routeSize = DEFAULTS.routeSize; Ext.RefreshRoute() end },
+		})
+		api.Kinds(function(owner) return owner:lower():find("naowh", 1, true) ~= nil end,
+			"Naowh Forever has drawn no other icons on the map yet. (Its gather icons and route line are above.)")
 	end)
-	cornerLabel()
-	controlRefreshers[#controlRefreshers + 1] = cornerLabel
-	pg:Slider("In from the side", -100, 400, 1, "%d",
-		function() return DB.gatherButtonX end,
-		function(v) DB.gatherButtonX = v; ApplyGatherButtons() end)
-	pg:Slider("In from the top / bottom", -100, 400, 1, "%d",
-		function() return DB.gatherButtonY end,
-		function(v) DB.gatherButtonY = v; ApplyGatherButtons() end)
+	pg:Done()
+end
 
+-- Questie: its icons, each kind with its own tick, size and opacity.
+function Ext.BuildQuestiePage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollQuestie")
+	if not (type(_G.QuestieLoader) == "table" or AddonOn("Questie")) then
+		pg:Note("Questie isn't loaded, so nothing on this page does anything yet.")
+	end
+	pg:Header("Questie")
+	pg:Note("Questie draws its quest givers, turn-ins, objectives and town services (mailbox, inn, flight masters ...) through HereBeDragons, and MapMirror copies each one onto the mirror. Kinds appear below once the mirror has drawn them: open it on a zone with Questie icons, then press Refresh list. The switch for copying other addons' icons at all (\"Addon icons\") is on the Other addons page.")
+	pg:Check("Show Questie's icons",
+		function() return not DB.hiddenOwners.Questie end,
+		function(v) DB.hiddenOwners.Questie = (not v) or nil; Ext.RefreshSoon("addonIcons") end)
+	pg:PinList("Questie icons", function(api)
+		api.Kinds(function(owner) return owner:lower():find("questie", 1, true) ~= nil end)
+	end, { flightReset = true })
 	pg:Done()
 end
 
@@ -3278,72 +4118,79 @@ local function BuildOpenMapPage(canvas)
 		pg:Note("Neither OpenMap nor OpenMapPlus is loaded, so nothing on this page does anything yet.")
 	end
 
-	pg:Header("Source")
-	pg:Note("Which addon supplies the unexplored-area pictures, the dungeon floors and the boss places. Automatic takes OpenMapPlus when it is loaded and OpenMap otherwise.")
-	local sourceBtn
-	local function sourceLabel()
-		local OM = _G.MapMirrorOpenMap
-		local names = { auto = "Automatic", openmapplus = "OpenMapPlus", openmap = "OpenMap" }
-		local text = "Use: " .. (names[DB.openMapSource] or "Automatic")
-		local using = OM and OM.SourceLabel and OM.SourceLabel()
-		sourceBtn:SetText(text .. (using and (DB.openMapSource == "auto" or not DB.openMapSource) and (" (" .. using .. ")") or ""))
-	end
-	sourceBtn = pg:Button("", function()
-		local order = { "auto", "openmapplus", "openmap" }
-		local at = 1
-		for i, key in ipairs(order) do
-			if key == DB.openMapSource then at = i end
-		end
-		local OM = _G.MapMirrorOpenMap
-		if OM and OM.SetSource then OM.SetSource(order[at % #order + 1]) else DB.openMapSource = order[at % #order + 1] end
-		sourceLabel()
-		local map = Setup()
-		if map then SyncOpenMap(map); RefreshProviders(map) end
-	end)
-	sourceLabel()
-	controlRefreshers[#controlRefreshers + 1] = sourceLabel
-
-	pg:Header("People")
-	pg:Note("Friends and guild members who share their place through OpenMap (they need its sharing on). OpenMapPlus doesn't share places, so these dots only show people who use the original OpenMap, whichever source is chosen above.")
-	pg:Check("Friends on the map",
-		function() return DB.openMapFriends end,
-		function(v) DB.openMapFriends = v; SyncKey("openMapPeople", DB.openMapFriends or DB.openMapGuild) end)
-	pg:Check("Guild on the map",
-		function() return DB.openMapGuild end,
-		function(v) DB.openMapGuild = v; SyncKey("openMapPeople", DB.openMapFriends or DB.openMapGuild) end)
+	pg:Note("Friends and guild members who share their place through OpenMap (they need its sharing on) and the boss markers on dungeon floors each have a tick, a size and an opacity of their own at the bottom of this page. OpenMapPlus doesn't share places, so the people dots only show players who use the original OpenMap, whichever source is chosen on the Sources page.")
 
 	pg:Header("Dungeons")
 	pg:Check(ExternalLabel("openMapDungeons", "OpenMap / OpenMapPlus dungeon floors"),
 		function() return DB.openMapDungeons end,
 		function(v) DB.openMapDungeons = v; SyncKey("openMapDungeons", v) end)
-	pg:Check("Boss markers on them",
-		function() return DB.openMapBosses end,
-		function(v) DB.openMapBosses = v; SyncKey("openMapDungeons", DB.openMapDungeons) end)
-	pg:Slider("Boss marker size", 0.3, 4, 0.05, "%.2f",
-		function() return DB.bossSize end,
-		function(v)
-			DB.bossSize = math.max(0.1, v)
-			local OM = _G.MapMirrorOpenMap
-			if OM and OM.shown and OM.shown.pin and MapMirrorLayoutBosses then MapMirrorLayoutBosses(OM.shown.pin) end
-		end)
 	pg:Check("Dungeon Journal's map and bosses where OpenMap / OpenMapPlus has no bosses",
 		function() return DB.djDungeons end,
 		function(v) DB.djDungeons = v; SyncKey("openMapDungeons", DB.openMapDungeons) end)
 
-	pg:Note("Which addon draws the unexplored areas is on the General page.")
+	pg:Note("Which addon supplies the pictures, and where dungeon maps come from, is on the Sources page.")
+
+	pg:PinList("OpenMap pins", function(api)
+		api.Head("People")
+		api.Row({
+			key = "om:friends", label = "Friends", atlas = "WhiteCircle-RaidBlips",
+			on = function() return DB.openMapFriends and true or false end,
+			setOn = function(v) DB.openMapFriends = v; SyncKey("openMapPeople", DB.openMapFriends or DB.openMapGuild) end,
+		})
+		api.Row({
+			key = "om:guild", label = "Guild members", atlas = "WhiteCircle-RaidBlips",
+			on = function() return DB.openMapGuild and true or false end,
+			setOn = function(v) DB.openMapGuild = v; SyncKey("openMapPeople", DB.openMapFriends or DB.openMapGuild) end,
+		})
+		api.Head("Dungeons")
+		api.Row({
+			key = "om:boss", label = "Boss markers on dungeon floors", atlas = "DungeonSkull",
+			on = function() return DB.openMapBosses and true or false end,
+			setOn = function(v) DB.openMapBosses = v; SyncKey("openMapDungeons", DB.openMapDungeons) end,
+			size = { min = 0.3, max = 4, get = function() return DB.bossSize end,
+				set = function(v) DB.bossSize = math.max(0.1, v); Ext.RestyleSoon("om:boss") end,
+				reset = function() DB.bossSize = DEFAULTS.bossSize; Ext.RestyleSoon("om:boss") end },
+		})
+	end)
 	pg:Done()
 end
 
--- Other addons: HereBeDragons icons (Questie, GatherMate, ...), HandyNotes, TomTom, Veilmap.
-local function BuildMiscPage(canvas)
-	local pg = NewPage(canvas, "MapMirrorOptionsScrollMisc")
+-- OneForAll: its landmarks.
+local function BuildOneForAllPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollOneForAll")
+	pg:Header("OneForAll landmarks")
+	pg:Check(ExternalLabel("landmarks", "Show OneForAll's landmarks"),
+		function() return DB.landmarks end,
+		function(v) DB.landmarks = v; SyncKey("landmarks", v) end)
+	pg:Note("Flight masters, ships and zeppelins, the Deeprun Tram and zone crossings, from OneForAll's data (OneForAll draws them on the main map itself, where no other addon can read them). Works without OneForAll installed.")
+	pg:Note("Each kind below has its own tick, size and opacity. Flight masters also follow the flight master size on the General page.")
+	local ART = "Interface\\AddOns\\MapMirror\\Art\\"
+	local LANDMARKS = {
+		{ "flight",     "Flight masters",          "Interface\\Minimap\\Tracking\\FlightMaster" },
+		{ "zeppelin",   "Zeppelins",               ART .. "landmark_zeppelin" },
+		{ "ship",       "Ships",                   ART .. "landmark_ship" },
+		{ "tram",       "Deeprun Tram",            ART .. "landmark_tram" },
+		{ "transition", "Zone crossings",          ART .. "landmark_transition" },
+	}
+	pg:PinList("OneForAll pins", function(api)
+		for _, item in ipairs(LANDMARKS) do
+			local style = item[1]
+			api.Row({
+				key = "lm:" .. style, label = item[2], tex = item[3],
+				on = function() return not DB.hiddenLandmarks[style] end,
+				setOn = function(v) DB.hiddenLandmarks[style] = (not v) or nil; Ext.RefreshSoon("landmarks") end,
+			})
+		end
+	end)
+	pg:Done()
+end
 
-	pg:Header("Bag bar")
-	pg:Slider("Size (times the Edit Mode size)", 0.5, 2.5, 0.05, "%.2f",
-		function() return DB.bagBarScale end,
-		function(v) DB.bagBarScale = math.max(0.1, v); ApplyBagBar() end, true)
-	pg:Note("Multiplies the bag bar's Edit Mode size (its Size slider there keeps working; this goes on top, so the two together give the real size). 1 leaves it as Edit Mode has it. The box takes any value, even outside the slider.")
-
+-- Veilmap.
+local function BuildVeilmapPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollVeilmap")
+	if type(_G.Veilmap) ~= "table" then
+		pg:Note("Veilmap isn't loaded, so nothing on this page does anything yet.")
+	end
 	pg:Header("Main map (Veilmap)")
 	pg:Check("Stop it re-centering the main map",
 		function() return DB.keepMainMap end,
@@ -3351,58 +4198,66 @@ local function BuildMiscPage(canvas)
 			DB.keepMainMap = v
 			if not ApplyMainMapFree() and v then Print("Veilmap isn't loaded; nothing to stop") end
 		end)
+	pg:Note("Using Veilmap to draw the unexplored areas on the mirror is chosen on the Sources page.")
+	pg:Done()
+end
 
+-- GatherMate2.
+local function BuildGatherMatePage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollGatherMate")
+	if not Ext.GatherMateSource() then
+		pg:Note("GatherMate2 isn't loaded, so nothing on this page does anything yet.")
+	end
+	pg:Header("GatherMate2")
+	pg:Note("Its saved herb and vein nodes can feed the gather icons: pick GatherMate2 (or Automatic, when Naowh isn't loaded) on the Sources page. Each kind of icon below has its own tick, size and opacity. The herb and ore ticks are the same two switches as on the Naowh Forever page and the General page.")
+	pg:Check("Show GatherMate2's icons",
+		function() return not DB.hiddenOwners.GatherMate2 end,
+		function(v) DB.hiddenOwners.GatherMate2 = (not v) or nil; Ext.RefreshSoon("addonIcons") end)
+	pg:PinList("GatherMate2 pins", function(api)
+		Ext.GatherRows(api, "gathermate", "Herbs and ore (saved nodes, when GatherMate2 is the gather source)")
+		api.Kinds(function(owner) return owner:lower():find("gathermate", 1, true) ~= nil end,
+			"No other GatherMate2 icons seen yet (fishing, gas, treasure ...). Open the mirror on a zone that has some, then press Refresh list.")
+	end, { flightReset = false })
 	pg:Done()
 end
 
 local function BuildOtherPage(canvas)
 	local pg = NewPage(canvas, "MapMirrorOptionsScrollOther")
 
-	pg:Header("Icons from other addons")
-	pg:Check(ExternalLabel("addonIcons", "Questie, GatherMate, Routes... icons"),
-		function() return DB.addonIcons end,
-		function(v) DB.addonIcons = v; SyncKey("addonIcons", v) end)
-	pg:Note("Copies of the icons addons draw through HereBeDragons. Clicking a copy does nothing; use the main map for that.")
-	pg:Button("Choose icon types...", MapMirror_OpenTypes)
-	pg:Note("Switch single kinds on or off (Questie's available / complete / object icons, GatherMate's, Naowh's ...) and single HandyNotes plugins. Also /mapmirror types.")
-
-	pg:Header("HandyNotes")
-	pg:Check(ExternalLabel("handyNotes", "Show HandyNotes icons"),
-		function() return DB.handyNotes end,
-		function(v) DB.handyNotes = v; SyncKey("handyNotes", v) end)
-
-	pg:Header("OneForAll landmarks")
-	pg:Check(ExternalLabel("landmarks", "Show OneForAll's landmarks"),
-		function() return DB.landmarks end,
-		function(v) DB.landmarks = v; SyncKey("landmarks", v) end)
-	pg:Note("Flight masters, ships and zeppelins, the Deeprun Tram and zone crossings, from OneForAll's data (OneForAll draws them on the main map itself, where no other addon can read them). Works without OneForAll installed.")
-	local function landmarkRefresh()
-		local provider = added.landmarks
-		local map = provider and provider:GetMap()
-		if map and map:IsShown() then pcall(provider.RefreshAllData, provider) end
-	end
-	pg:Check("Flight masters",
-		function() return DB.lmFlight end,
-		function(v) DB.lmFlight = v; landmarkRefresh() end)
-	pg:Check("Ships, zeppelins, tram",
-		function() return DB.lmTransport end,
-		function(v) DB.lmTransport = v; landmarkRefresh() end)
-	pg:Check("Zone crossings",
-		function() return DB.lmTransitions end,
-		function(v) DB.lmTransitions = v; landmarkRefresh() end)
-	pg:Slider("Icon size", 0.5, 2.5, 0.05, "%.2f",
-		function() return DB.landmarkSize end,
-		function(v) DB.landmarkSize = v; landmarkRefresh() end)
-
 	pg:Header("TomTom")
 	pg:Check(ExternalLabel("tomTom", "Show TomTom waypoints"),
 		function() return DB.tomTom end,
 		function(v) DB.tomTom = v; SyncKey("tomTom", v) end)
 
+	pg:Header("Icons from other addons")
+	pg:Check(ExternalLabel("addonIcons", "Questie, GatherMate, Routes... icons"),
+		function() return DB.addonIcons end,
+		function(v) DB.addonIcons = v; SyncKey("addonIcons", v) end)
+	pg:Note("Copies of the icons addons draw through HereBeDragons. Clicking a copy does nothing; use the main map for that. Questie, GatherMate2 and Naowh Forever have a page of their own; below is every other addon's icons, each kind with its own tick, size and opacity. Kinds appear once the mirror has drawn them. Tick the box at the right of a kind to size it with the flight master slider on General (kinds named flight or taxi are ticked for you).")
+
+	pg:PinList("Icon kinds", function(api)
+		api.Kinds(function(owner)
+			local o = owner:lower()
+			return not (o:find("questie", 1, true) or o:find("gathermate", 1, true) or o:find("naowh", 1, true))
+		end)
+	end, { flightReset = true })
 	pg:Done()
 end
 
-local routePanel
+-- HandyNotes: the switch and its plugins.
+local function BuildHandyNotesPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollHandyNotes")
+	if not (type(_G.HandyNotes) == "table") then
+		pg:Note("HandyNotes isn't loaded, so nothing on this page does anything yet.")
+	end
+	pg:Header("HandyNotes")
+	pg:Check(ExternalLabel("handyNotes", "Show HandyNotes icons"),
+		function() return DB.handyNotes end,
+		function(v) DB.handyNotes = v; SyncKey("handyNotes", v) end)
+	pg:Note("Every HandyNotes plugin has a tick, a size and an opacity of its own. They are applied to the plugin's pins on the mirror only; the main map is left as it is. A pin's size and opacity are multiplied by what the plugin itself sets.")
+	pg:PinList("Plugins", function(api) api.Plugins() end)
+	pg:Done()
+end
 
 -- Opens the colour picker on `current` (r, g, b) and reports every change to onChange(r, g, b).
 local function PickColor(current, onChange)
@@ -3429,301 +4284,120 @@ end
 
 Ext.PickColor = PickColor   -- (the options pages are built above this, so they reach it through Ext)
 
-local function RefreshRoute()
-	local provider = added.route
-	local map = provider and provider:GetMap()
-	if map and map:IsShown() then
-		pcall(provider.RefreshAllData, provider)
+-- The top page: where to find what.
+local function BuildHomePage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollHome")
+	local version = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)("MapMirror", "Version") or "?"
+	pg:Header("MapMirror " .. version)
+	pg:Note("A second, scalable, fade-able copy of the world map. Pick a page:")
+	local rows = {
+		{ "General", "general", "Window, zoom, party dots, route line, gather icons, buttons, flight masters, bag bar." },
+		{ "Sources", "sources", "Who supplies the fog, gather icons, OpenMap pictures and dungeon maps." },
+		{ "Naowh Forever", "naowh", "Its gather icons, route line and icons: each with a tick, size and opacity." },
+		{ "Questie", "questie", "Every kind of Questie icon: a tick, a size and an opacity each." },
+		{ "OpenMap / OpenMapPlus", "openmap", "Friends, guild and boss markers (tick, size, opacity); dungeon floors." },
+		{ "OneForAll", "oneforall", "Its landmarks (flight masters, ships, zeppelins, tram, crossings): tick, size, opacity each." },
+		{ "Veilmap", "veilmap", "The main-map re-centering switch." },
+		{ "GatherMate2", "gathermate", "Its herb / ore nodes and other icon kinds: tick, size, opacity each." },
+		{ "HandyNotes", "handynotes", "Its icons; every plugin with a tick, a size and an opacity." },
+		{ "Other addons", "addons", "Other addons' icons (tick, size, opacity each), TomTom." },
+		{ "Change log", "changelog", "What changed in each version." },
+	}
+	for _, row in ipairs(rows) do
+		pg:Button(row[1], function() MapMirror_OpenConfig(row[2]) end)
+		pg:Note(row[3])
 	end
+	pg:Done()
 end
 
-local function BuildRoutePanel()
-	local p = CreateFrame("Frame", "MapMirrorRouteConfigFrame", UIParent)
-	p:SetSize(250, 214)
-	p:SetPoint("CENTER", 40, -20)
-	p:SetFrameStrata("DIALOG")
-	p:SetClampedToScreen(true)
-	p:SetMovable(true)
-	p:EnableMouse(true)
-	p:RegisterForDrag("LeftButton")
-	p:SetScript("OnDragStart", p.StartMoving)
-	p:SetScript("OnDragStop", p.StopMovingOrSizing)
+-- Change log: newest first.
+local CHANGELOG = {
+	{ "0.29.0", {
+		"Pin lists: every icon on the Questie, Naowh Forever, OpenMap, OneForAll, GatherMate2, HandyNotes and Other addons pages now has a tick (shown or not), a size slider and an opacity slider of its own, each with a number box. Changes show at once on the open mirror. \"Reset size and opacity\" and \"Show all\" are above each list.",
+		"New Questie page: its icon kinds with plain names (Quest available, Quest turn-in, Kill objective ...) and a switch for all of Questie's icons.",
+		"OneForAll: flight masters, zeppelins, ships, the tram and zone crossings are separate kinds now (they were three groups). Your old group switches and the shared landmark size are carried over once.",
+		"OpenMap: friends, guild and boss markers moved into the list; Naowh Forever: herbs, ore and the route line are in its list (the route also has an opacity now).",
+		"The old Icon kinds list on Other addons only lists addons that have no page of their own.",
+	} },
+	{ "0.28.0", {
+		"Flight master size now reaches the addon icons (Questie's and others'): the game gives pictures as file numbers, so each kind on the Icon kinds list has a Flight master size tick of its own (named flight / taxi ones are ticked for you; Reset flight master ticks clears your choices).",
+		"The Icon kinds list shows file names instead of numbers where the game can give them.",
+	} },
+	{ "0.27.1", {
+		"Centering: the arrow could sit off center because the view can't pan past the map's edge by more than the margin (10% by default). Keep me centered, and the center button, now allow at least 50% so you are centered wherever you are on the map.",
+	} },
+	{ "0.27.0", {
+		"The icon types list is inline now (no pop-up): Icon kinds on Other addons, GatherMate2's kinds on the GatherMate2 page, plugins on the new HandyNotes page. /mapmirror types opens Other addons.",
+		"HandyNotes has a page of its own (its switch and its plugins).",
+		"Flight master size: any pin on the mirror whose template or picture says flight / taxi is sized now (HandyNotes plugins' icons included). /mapmirror flight lists every kind of pin on the mirror, with its picture, to find what is drawing a flight master.",
+	} },
+	{ "0.26.0", {
+		"The route line's settings (dot size, spacing, colours, reset) are now on the General page; the pop-up window is gone.",
+		"New settings button: a gear on the mirror, top left by default, that opens these settings. Its corner, offsets and size are under General > Settings button.",
+	} },
+	{ "0.25.0", {
+		"Options re-sorted again. General now holds the route line, the gather icons and the buttons on the mirror (they were on the Naowh Forever page).",
+		"New Sources page, right after General: every drop-down that picks who supplies something (unexplored areas, gather icons, OpenMap pictures, dungeon maps).",
+		"New pages: OneForAll (its landmarks), Veilmap and GatherMate2. Naowh Forever keeps only what is specific to it.",
+		"The flight master size now also catches game pins acquired on their own, and /mapmirror flight says what is sizing which icons.",
+	} },
+	{ "0.24.2", {
+		"The options window is wider.",
+		"Options re-sorted: General is now its own page, first under MapMirror; Misc (bag bar, Veilmap) moved into it. The MapMirror page itself is a short index.",
+		"Change log page added.",
+		"The flight master icon size now applies to every flight master icon on the mirror: the game's own, OneForAll's landmarks and addon icons (Questie ...). It moved to General.",
+	} },
+	{ "0.24.1", {
+		"Every option that cycled through choices when clicked is now a drop-down: Unexplored areas, Gather source, Button corner, OpenMap source, Dungeon maps.",
+	} },
+	{ "0.24.0", {
+		"New: Dungeon maps from (OpenMap page): Automatic, OpenMapPlus, OpenMap, Dungeon Journal or the game's own map. /mapmirror openmap maps auto|openmapplus|openmap|dj|client.",
+		"New: a flight master icon size of its own, apart from the ship / zeppelin / tram / crossing size.",
+	} },
+	{ "0.20", {
+		"GatherMate2 as a source for the gather icons, a list of icon types to switch on and off (/mapmirror types), and single HandyNotes plugins.",
+	} },
+	{ "0.18.0", {
+		"Boss markers are children of the dungeon floor picture, so they can't hide under it; Dungeon Journal is asked for the current dungeon directly.",
+		"Maximum zoom slider (/mapmirror zoom).",
+		"A 'center on me' button joins the herb and ore buttons; all hang from one anchor (corner, offsets, size).",
+		"Party and raid dots on top of every other pin; OpenMap friend / guild dots just under them.",
+		"Bag bar size multiplier (/mapmirror bagscale); the 'stop Veilmap re-centering' switch moved to Misc.",
+		"Fake positions are hidden in dungeons where the game has no real map until the position is seen to move with you.",
+		"Fixed ADDON_ACTION_BLOCKED (SetPassThroughButtons) from pins acquired in combat, and an error every tick from the position check.",
+	} },
+}
 
-	local bg = p:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints()
-	bg:SetColorTexture(0.06, 0.06, 0.08, 0.92)
-
-	local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	title:SetPoint("TOP", 0, -10)
-	title:SetText("MapMirror route line")
-
-	local close = CreateFrame("Button", nil, p, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
-
-	local sizeSlider = MakeSlider(p, -34, "Dot size", 0.5, 3.0, 0.1, "%.1fx",
-		function() return DB.routeSize end,
-		function(v) DB.routeSize = v; RefreshRoute() end)
-
-	local gapSlider = MakeSlider(p, -76, "Spacing", 0.2, 3.0, 0.05, "%.2fx",
-		function() return DB.routeSpacing end,
-		function(v) DB.routeSpacing = v; RefreshRoute() end)
-
-	local swatches = {}
-	local function MakeSwatch(y, label, key, default)
-		local btn = CreateFrame("Button", nil, p)
-		btn:SetSize(22, 22)
-		btn:SetPoint("TOPLEFT", 16, y)
-		local border = btn:CreateTexture(nil, "BACKGROUND")
-		border:SetAllPoints()
-		border:SetColorTexture(1, 1, 1, 0.8)
-		local fill = btn:CreateTexture(nil, "ARTWORK")
-		fill:SetPoint("TOPLEFT", 2, -2)
-		fill:SetPoint("BOTTOMRIGHT", -2, 2)
-		local text = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		text:SetPoint("LEFT", btn, "RIGHT", 6, 0)
-
-		local function Paint()
-			local c = DB[key]
-			if c then
-				fill:SetColorTexture(c[1], c[2], c[3], 1)
-				text:SetText(label)
-			else
-				local d = default()
-				fill:SetColorTexture(d[1], d[2], d[3], 1)
-				text:SetText(label .. " (auto)")
-			end
-		end
-		Paint()
-		btn:SetScript("OnClick", function()
-			PickColor(DB[key] or default(), function(r, g, b)
-				DB[key] = { r, g, b }
-				Paint()
-				RefreshRoute()
-			end)
-		end)
-		swatches[#swatches + 1] = Paint
+local function BuildChangeLogPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollChangeLog")
+	for _, entry in ipairs(CHANGELOG) do
+		pg:Header("Version " .. entry[1])
+		for _, line in ipairs(entry[2]) do pg:Note("- " .. line) end
 	end
-
-	MakeSwatch(-118, "Walking colour", "routeWalkColor", function()
-		return MapMirrorRoutePinMixin.DefaultWalkColor()
-	end)
-	MakeSwatch(-146, "Flights, ships, portals", "routeLegColor", function() return { 1, 1, 1 } end)
-
-	local reset = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-	reset:SetSize(222, 22)
-	reset:SetPoint("TOPLEFT", 14, -180)
-	reset:SetText("Reset route look")
-	reset:SetScript("OnClick", function()
-		DB.routeSize, DB.routeSpacing = DEFAULTS.routeSize, DEFAULTS.routeSpacing
-		DB.routeWalkColor, DB.routeLegColor = false, false
-		sizeSlider:SetValue(DB.routeSize)
-		gapSlider:SetValue(DB.routeSpacing)
-		for _, paint in ipairs(swatches) do paint() end
-		RefreshRoute()
-	end)
-
-	tinsert(UISpecialFrames, "MapMirrorRouteConfigFrame")
-	p:Hide()
-	return p
-end
-
-function MapMirror_OpenRouteConfig()
-	if not DB then return end
-	if not routePanel then
-		routePanel = BuildRoutePanel()
-	end
-	routePanel:SetShown(not routePanel:IsShown())
-end
-
--- The icon-type list: every kind of icon the mirror has copied from other addons (Questie, GatherMate, Naowh ...)
--- and every HandyNotes plugin, each with a switch. Kinds only appear once the mirror has drawn them, so open the
--- mirror on a zone first. Built again each time it opens.
-function Ext.BuildTypesPanel()
-	local p = CreateFrame("Frame", "MapMirrorTypesFrame", UIParent)
-	p:SetSize(340, 460)
-	p:SetPoint("CENTER", -40, 0)
-	p:SetFrameStrata("DIALOG")
-	p:SetClampedToScreen(true)
-	p:SetMovable(true)
-	p:EnableMouse(true)
-	p:RegisterForDrag("LeftButton")
-	p:SetScript("OnDragStart", p.StartMoving)
-	p:SetScript("OnDragStop", p.StopMovingOrSizing)
-
-	local bg = p:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints()
-	bg:SetColorTexture(0.06, 0.06, 0.08, 0.94)
-
-	local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	title:SetPoint("TOP", 0, -10)
-	title:SetText("MapMirror: icon types")
-	local close = CreateFrame("Button", nil, p, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
-
-	local hint = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	hint:SetPoint("TOPLEFT", 14, -30)
-	hint:SetWidth(310)
-	hint:SetJustifyH("LEFT")
-	hint:SetText("Tick what the mirror should show. Kinds appear after the mirror has drawn them (the number is how many are on the zone it shows now).")
-
-	local scroll = CreateFrame("ScrollFrame", "MapMirrorTypesScroll", p, "UIPanelScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", 10, -64)
-	scroll:SetPoint("BOTTOMRIGHT", -30, 40)
-	local content = CreateFrame("Frame", nil, scroll)
-	content:SetSize(290, 10)
-	scroll:SetScrollChild(content)
-
-	local rows, heads = {}, {}
-	local function Row(i)
-		local r = rows[i]
-		if r then return r end
-		r = CreateFrame("Frame", nil, content)
-		r:SetSize(290, 22)
-		r.cb = CreateFrame("CheckButton", nil, r)
-		r.cb:SetSize(22, 22)
-		r.cb:SetPoint("LEFT", 0, 0)
-		r.cb:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
-		r.cb:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
-		r.cb:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
-		r.cb:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
-		r.icon = r:CreateTexture(nil, "ARTWORK")
-		r.icon:SetSize(16, 16)
-		r.icon:SetPoint("LEFT", r.cb, "RIGHT", 4, 0)
-		r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		r.text:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
-		r.text:SetPoint("RIGHT", r, "RIGHT", 0, 0)
-		r.text:SetJustifyH("LEFT")
-		rows[i] = r
-		return r
-	end
-	local function Head(i)
-		local h = heads[i]
-		if h then return h end
-		h = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		heads[i] = h
-		return h
-	end
-
-	local function RefreshTypes()
-		local provider = added.addonIcons
-		local map = provider and provider:GetMap()
-		if map and map:IsShown() then pcall(provider.RefreshAllData, provider) end
-	end
-	local function RefreshPlugins()
-		local provider = added.handyNotes
-		local map = provider and provider:GetMap()
-		if map and map:IsShown() then pcall(provider.RefreshAllData, provider) end
-	end
-
-	function p:Rebuild()
-		for _, r in ipairs(rows) do r:Hide() end
-		for _, h in ipairs(heads) do h:Hide() end
-		local y, ri, hi = 0, 0, 0
-		local function AddHead(text)
-			hi = hi + 1
-			local h = Head(hi)
-			h:ClearAllPoints()
-			h:SetPoint("TOPLEFT", content, "TOPLEFT", 2, y - 6)
-			h:SetText(text)
-			h:Show()
-			y = y - 28
-		end
-		local function AddRow(label, key, hiddenTable, onChange, atlas, tex)
-			ri = ri + 1
-			local r = Row(ri)
-			r:ClearAllPoints()
-			r:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
-			r.text:SetText(label)
-			r.icon:SetTexCoord(0, 1, 0, 1)
-			r.icon:SetTexture(nil)
-			if atlas then pcall(r.icon.SetAtlas, r.icon, atlas)
-			elseif tex ~= nil then pcall(r.icon.SetTexture, r.icon, tex) end
-			r.cb:SetChecked(not hiddenTable[key])
-			r.cb:SetScript("OnClick", function(self)
-				hiddenTable[key] = (not self:GetChecked()) or nil
-				onChange()
-			end)
-			r:Show()
-			y = y - 22
-		end
-
-		-- HandyNotes plugins
-		local plugins = Ext.HandyNotesPluginNames()
-		if #plugins > 0 then
-			AddHead("HandyNotes plugins")
-			for _, name in ipairs(plugins) do
-				AddRow(name, name, DB.hiddenPlugins, RefreshPlugins)
-			end
-		end
-
-		-- icon kinds, grouped by the addon that owns them
-		local owners, byOwner = {}, {}
-		for key, t in pairs(Ext.seenTypes) do
-			if not byOwner[t.owner] then byOwner[t.owner] = {}; owners[#owners + 1] = t.owner end
-			table.insert(byOwner[t.owner], { key = key, t = t })
-		end
-		table.sort(owners)
-		for _, owner in ipairs(owners) do
-			AddHead(owner)
-			local list = byOwner[owner]
-			table.sort(list, function(a, b) return Ext.TypeLabel(a.t) < Ext.TypeLabel(b.t) end)
-			for _, item in ipairs(list) do
-				local t = item.t
-				local label = ("%s  (%d)"):format(Ext.TypeLabel(t), t.here or 0)
-				AddRow(label, item.key, DB.hiddenTypes, RefreshTypes, t.atlas, t.tex)
-			end
-		end
-		if #plugins == 0 and #owners == 0 then
-			AddHead("Nothing seen yet")
-			ri = ri + 1
-			local r = Row(ri)
-			r:ClearAllPoints(); r:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
-			r.cb:Hide(); r.icon:SetTexture(nil)
-			r.text:SetText("Open the mirror on a zone with icons.")
-			r:Show()
-			y = y - 22
-		end
-		content:SetHeight(-y + 10)
-	end
-
-	local showAll = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-	showAll:SetSize(110, 22)
-	showAll:SetPoint("BOTTOMLEFT", 14, 12)
-	showAll:SetText("Show all")
-	showAll:SetScript("OnClick", function()
-		wipe(DB.hiddenTypes); wipe(DB.hiddenPlugins)
-		RefreshTypes(); RefreshPlugins()
-		p:Rebuild()
-	end)
-	local refresh = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-	refresh:SetSize(110, 22)
-	refresh:SetPoint("BOTTOMRIGHT", -14, 12)
-	refresh:SetText("Refresh list")
-	refresh:SetScript("OnClick", function() p:Rebuild() end)
-
-	p:SetScript("OnShow", function() p:Rebuild() end)
-	return p
-end
-
-function MapMirror_OpenTypes()
-	if not DB then return end
-	if not Ext.typesPanel then Ext.typesPanel = Ext.BuildTypesPanel() end
-	Ext.typesPanel:SetShown(not Ext.typesPanel:IsShown())
+	pg:Note("Older versions: see the README.")
+	pg:Done()
 end
 
 local OPTION_PAGES = {
-	{ key = "general", name = "MapMirror", build = BuildGeneralPage },
-	{ key = "naowh",   name = "Naowh Forever", build = BuildNaowhPage, sub = true },
-	{ key = "openmap", name = "OpenMap / OpenMapPlus", build = BuildOpenMapPage, sub = true },
-	{ key = "addons",  name = "Other addons", build = BuildOtherPage, sub = true },
-	{ key = "misc",    name = "Misc", build = BuildMiscPage, sub = true },
+	{ key = "home",      name = "MapMirror", build = BuildHomePage },
+	{ key = "general",   name = "General", build = BuildGeneralPage, sub = true },
+	{ key = "sources",   name = "Sources", build = BuildSourcesPage, sub = true },
+	{ key = "naowh",     name = "Naowh Forever", build = BuildNaowhPage, sub = true },
+	{ key = "questie",   name = "Questie", build = Ext.BuildQuestiePage, sub = true },
+	{ key = "openmap",   name = "OpenMap / OpenMapPlus", build = BuildOpenMapPage, sub = true },
+	{ key = "oneforall", name = "OneForAll", build = BuildOneForAllPage, sub = true },
+	{ key = "veilmap",   name = "Veilmap", build = BuildVeilmapPage, sub = true },
+	{ key = "gathermate", name = "GatherMate2", build = BuildGatherMatePage, sub = true },
+	{ key = "handynotes", name = "HandyNotes", build = BuildHandyNotesPage, sub = true },
+	{ key = "addons",    name = "Other addons", build = BuildOtherPage, sub = true },
+	{ key = "changelog", name = "Change log", build = BuildChangeLogPage, sub = true },
 }
 local optionsCanvases, optionsCategories = {}, {}
 
 -- Registers the pages under Options > AddOns: "MapMirror", and the addon pages nested beneath it. Falls back to the
 -- old Interface Options (which nests by .parent) on clients without the Settings API.
 local function RegisterOptions()
-	if optionsCanvases.general then return end
+	if optionsCanvases.home then return end
 	local useSettings = Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory
 	for _, page in ipairs(OPTION_PAGES) do
 		local canvas = CreateFrame("Frame", "MapMirrorOptions" .. page.key, UIParent)
@@ -3741,8 +4415,8 @@ local function RegisterOptions()
 		optionsCanvases[page.key] = canvas
 
 		if useSettings then
-			if page.sub and optionsCategories.general and Settings.RegisterCanvasLayoutSubcategory then
-				optionsCategories[page.key] = Settings.RegisterCanvasLayoutSubcategory(optionsCategories.general, canvas, page.name)
+			if page.sub and optionsCategories.home and Settings.RegisterCanvasLayoutSubcategory then
+				optionsCategories[page.key] = Settings.RegisterCanvasLayoutSubcategory(optionsCategories.home, canvas, page.name)
 			else
 				optionsCategories[page.key] = Settings.RegisterCanvasLayoutCategory(canvas, page.name)
 				if not page.sub then Settings.RegisterAddOnCategory(optionsCategories[page.key]) end
@@ -3754,10 +4428,11 @@ local function RegisterOptions()
 	end
 end
 
--- page: nil / "general", "naowh", "openmap" or "addons"
+-- page: nil / "general", "naowh", "openmap", "addons", "changelog" or "home"
 function MapMirror_OpenConfig(page)
 	if not DB then return end
 	RegisterOptions()
+	if page == "misc" then page = "general" elseif page == "log" or page == "changes" then page = "changelog" end   -- Misc lives on General now
 	local key = optionsCanvases[page or ""] and page or "general"
 	local category = optionsCategories[key]
 	if category and Settings and Settings.OpenToCategory then
@@ -4091,6 +4766,7 @@ local function PrintHelp()
 	Print("/mapmirror route config dot size, spacing and colours of the route line")
 	Print("/mapmirror gather on|off Naowh Forever's herb and vein icons (the minimap ones); gather herbs|ore on|off, gather colours on|off, gather buttons on|off, gather size 1.2")
 	Print("/mapmirror types        choose which kinds of addon icons and which HandyNotes plugins the mirror shows")
+	Print("/mapmirror flight       what is sizing the flight master icons (for bug reports)")
 	Print("/mapmirror landmarks on|off  OneForAll's landmarks (flight masters, ships, zeppelins, tram, zone crossings)")
 	Print("/mapmirror gathermate    what the GatherMate2 source sees (for bug reports); the source itself is set under Options > Naowh Forever")
 	Print("/mapmirror prime         open and close the main map unseen (what makes pin tooltips work on the mirror); done automatically after login")
@@ -4136,8 +4812,29 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 		Print(("positions on the map: %s (%s)"):format(real and "shown" or "hidden", why))
 
 	elseif cmd == "types" then
-		MapMirror_OpenTypes()
+		MapMirror_OpenConfig("addons")
 
+	elseif cmd == "flight" then
+		local map = BattlefieldMapFrame
+		Print(("flight master size: %s (General page)"):format(tostring(DB.lmFlightSize)))
+		pcall(Ext.ScaleFlightPins)
+		if map and type(map.pinPools) == "table" then
+			local lines = {}
+			for template, pool in pairs(map.pinPools) do
+				if pool.EnumerateActive then
+					local n, flagged, first = 0, 0, nil
+					for pin in pool:EnumerateActive() do
+						n = n + 1
+						if pin.mmFlight or pin.mmFlightMult then flagged = flagged + 1 end
+						first = first or (Ext.PinPictures(pin)[1])
+					end
+					if n > 0 then lines[#lines + 1] = ("%s: %d shown, %d sized as flight masters, first picture %s"):format(tostring(template), n, flagged, tostring(first)) end
+				end
+			end
+			table.sort(lines)
+			for _, line in ipairs(lines) do Print(line) end
+		end
+		Print("OneForAll landmarks: " .. (DB.landmarks and "on" or "off (Options > OneForAll)") .. ", flight masters " .. (not DB.hiddenLandmarks.flight and "on" or "off"))
 	elseif cmd == "landmarks" then
 		rest = rest:lower()
 		if rest == "on" then DB.landmarks = true
@@ -4365,6 +5062,7 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 			RefreshProviders(map)
 		end
 		RefreshControls()
+		Ext.RestyleSoon()
 		Print("settings reset")
 
 	elseif cmd == "debug" then
@@ -4443,7 +5141,7 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 		Print("position marker " .. (DB.playerMarker and "on" or "off"))
 
 	elseif cmd == "route" and (rest:lower() == "config" or rest:lower() == "options") then
-		MapMirror_OpenRouteConfig()
+		MapMirror_OpenConfig("general")
 
 	elseif cmd == "route" then
 		rest = rest:lower()
@@ -4518,6 +5216,17 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 				RefreshControls()
 			end
 			Print("OpenMap source: " .. tostring(DB.openMapSource) .. " (using " .. tostring(OM and OM.SourceLabel and OM.SourceLabel() or "none") .. ")")
+		elseif what == "maps" or what == "map" then
+			local wanted = ({ auto = "auto", openmap = "openmap", openmapplus = "openmapplus", plus = "openmapplus", omp = "openmapplus",
+				dj = "dj", journal = "dj", client = "client", game = "client", blizzard = "client" })[value]
+			local OM = _G.MapMirrorOpenMap
+			if wanted and OM and OM.SetDungeonSource then
+				OM.SetDungeonSource(wanted)
+				local map = Setup()
+				if map then SyncOpenMap(map); RefreshProviders(map) end
+				RefreshControls()
+			end
+			Print("dungeon maps from: " .. tostring(DB.dungeonMapSource or "auto"))
 		elseif what == "fog" then
 			local on = value == "on" or (value ~= "off" and DB.fogSource ~= "openmap")
 			SetFogSource(on and "openmap" or "none")
@@ -4539,7 +5248,7 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 			if type(_G.MapMirrorOpenMap) == "table" then
 				for _, line in ipairs(_G.MapMirrorOpenMap.StatusLines()) do Print(line) end
 			end
-			Print("usage: /mapmirror openmap friends|guild|dungeon|bosses|dj on|off, /mapmirror openmap fog on|off, /mapmirror openmap source auto|openmap|openmapplus")
+			Print("usage: /mapmirror openmap friends|guild|dungeon|bosses|dj on|off, /mapmirror openmap fog on|off, /mapmirror openmap source auto|openmap|openmapplus, /mapmirror openmap maps auto|openmapplus|openmap|dj|client")
 		end
 
 	elseif cmd == "group" then
@@ -4585,6 +5294,23 @@ events:SetScript("OnEvent", function(_, event, arg1)
 					if DB.gatherButtons == false then DB.btnHerb, DB.btnOre = false, false end
 					DB.btnMigrated = true
 				end
+			end
+			-- once: the three landmark group switches and the shared ship / zeppelin / tram / crossing size become
+			-- per-kind settings (OneForAll page)
+			if not DB.pinStyleMigrated then
+				DB.pinStyleMigrated = true
+				if DB.lmFlight == false then DB.hiddenLandmarks.flight = true end
+				if DB.lmTransport == false then
+					DB.hiddenLandmarks.zeppelin, DB.hiddenLandmarks.ship, DB.hiddenLandmarks.tram = true, true, true
+				end
+				if DB.lmTransitions == false then DB.hiddenLandmarks.transition = true end
+				local old = tonumber(DB.landmarkSize)
+				if old and math.abs(old - 1) > 0.001 then
+					for _, kind in ipairs({ "zeppelin", "ship", "tram", "transition" }) do
+						Ext.PinStyleSet("lm:" .. kind, "size", old)
+					end
+				end
+				DB.lmFlight, DB.lmTransport, DB.lmTransitions, DB.landmarkSize = true, true, true, 1.0
 			end
 			ApplyMainMapFree()
 			RegisterOptions()

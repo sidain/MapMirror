@@ -10,6 +10,49 @@
 
 local ICON = "Interface\\AddOns\\TomTom\\Images\\GoldGreenDot"
 
+----------------------------------------------------------------------
+-- per-icon size and opacity
+----------------------------------------------------------------------
+-- Every kind of icon the options pages list (a Questie icon kind, a HandyNotes plugin, herbs, friends, ...) has a key
+-- and can carry a size multiplier and an opacity of its own: MapMirrorDB.pinStyle[key] = { size = , alpha = }.
+-- Nothing stored means 1 and 1. Keys: "Owner|id" (copies of other addons' icons), "hn:<plugin>", "gather:<source>:<kind>",
+-- "lm:<kind>" (OneForAll landmarks), "om:friends", "om:guild", "om:boss", "naowh:route".
+function MapMirrorPinStyle(key)
+	local db = _G.MapMirrorDB
+	local s = key and db and db.pinStyle and db.pinStyle[key]
+	if type(s) ~= "table" then return 1, 1 end
+	local size, alpha = tonumber(s.size) or 1, tonumber(s.alpha) or 1
+	if size < 0.05 then size = 0.05 end
+	if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
+	return size, alpha
+end
+
+-- For pins that belong to another addon (HandyNotes' own pins): we don't draw them, so we change the frame itself.
+-- The pin's own size and opacity are remembered as the "base" the first time we touch it; if the owner sets them again
+-- (it does, every time it redraws the pin) what it set becomes the new base.
+local function Differs(a, b) return not a or not b or math.abs(a - b) > 0.002 end
+
+function MapMirrorStyleForeignPin(pin, key)
+	local size, alpha = MapMirrorPinStyle(key)
+	if size == 1 and alpha == 1 and not pin.mmAW and not pin.mmAA then return end
+	if pin.GetSize then
+		local w, h = pin:GetSize()
+		if w and h and w > 0 and h > 0 then
+			if not pin.mmAW or Differs(w, pin.mmAW) or Differs(h, pin.mmAH) then pin.mmBW, pin.mmBH = w, h end
+			local nw, nh = pin.mmBW * size, pin.mmBH * size
+			if Differs(w, nw) or Differs(h, nh) then pcall(pin.SetSize, pin, nw, nh) end
+			pin.mmAW, pin.mmAH = nw, nh
+		end
+	end
+	if pin.GetAlpha then
+		local a = pin:GetAlpha()
+		if not pin.mmAA or Differs(a, pin.mmAA) then pin.mmBA = a end
+		local na = pin.mmBA * alpha
+		if Differs(a, na) then pcall(pin.SetAlpha, pin, na) end
+		pin.mmAA = na
+	end
+end
+
 MapMirrorTomTomPinMixin = CreateFromMixins(MapCanvasPinMixin)
 
 function MapMirrorTomTomPinMixin:OnLoad()
@@ -134,6 +177,19 @@ function MapMirrorHBDPinMixin:CopyAppearance(icon)
 	if biggest < MIN_SIZE then
 		factor = factor * (MIN_SIZE / biggest)
 	end
+	-- flight master icons (the provider says which kinds are: by name, or ticked on the Icon kinds list) take the
+	-- flight master size setting
+	if self.isFlight then
+		local db = _G.MapMirrorDB
+		local mult = (db and tonumber(db.lmFlightSize)) or 1
+		factor = factor * mult
+		self.mmFlightMult = mult
+	else
+		self.mmFlightMult = nil
+	end
+	-- this kind's own size and opacity (the options pages)
+	local kindSize, kindAlpha = MapMirrorPinStyle(self.mmKey)
+	factor = factor * kindSize
 	self:SetSize(w * factor, h * factor)
 
 	local copies = self:GetCopies()
@@ -159,7 +215,7 @@ function MapMirrorHBDPinMixin:CopyAppearance(icon)
 			copy:SetTexCoord(region:GetTexCoord())
 			copy:SetVertexColor(region:GetVertexColor())
 			copy:SetBlendMode(region:GetBlendMode())
-			copy:SetAlpha(region:GetAlpha())
+			copy:SetAlpha(region:GetAlpha() * kindAlpha)
 			if region.IsDesaturated then copy:SetDesaturated(region:IsDesaturated()) end
 
 			copy:ClearAllPoints()
@@ -180,8 +236,10 @@ function MapMirrorHBDPinMixin:CopyAppearance(icon)
 	end
 end
 
-function MapMirrorHBDPinMixin:OnAcquired(icon, x, y, frameLevelType)
+function MapMirrorHBDPinMixin:OnAcquired(icon, x, y, frameLevelType, isFlight, key)
 	self.icon = icon
+	self.mmKey = key
+	self.isFlight = isFlight and true or false
 	if frameLevelType then
 		pcall(self.UseFrameLevelType, self, frameLevelType)
 	end
@@ -189,8 +247,14 @@ function MapMirrorHBDPinMixin:OnAcquired(icon, x, y, frameLevelType)
 	self:CopyAppearance(icon)
 end
 
+-- the size / opacity of this kind changed: draw the copy again from the icon it copies
+function MapMirrorHBDPinMixin:ApplyStyle()
+	if self.icon then self:CopyAppearance(self.icon) end
+end
+
 function MapMirrorHBDPinMixin:OnReleased()
 	self.icon = nil
+	self.mmKey = nil
 	for _, copy in ipairs(self:GetCopies()) do
 		copy:Hide()
 	end
@@ -254,11 +318,27 @@ function MapMirrorGatherPinMixin:OnLoad()
 	end
 end
 
--- g: Naowh's Glimmer table; look: { node, tier, kind, icon, r, g, b } built by the provider
+-- The style key of a gather icon: which source drew it and which kind it is ("gather:naowh:herb", "gather:gathermate:ore").
+local function GatherStyleKey(look)
+	return "gather:" .. (look.ringTexture and "gathermate" or "naowh") .. ":" .. tostring(look.kind)
+end
+
+-- g: Naowh's Glimmer table; look: { node, tier, kind, icon, r, g, b } built by the provider; size: the base size in pixels
 function MapMirrorGatherPinMixin:OnAcquired(g, id, look, x, y, size)
 	self.gather, self.id, self.look = g, id, look
+	self.mmBase = size
+	self.mmKey = GatherStyleKey(look)
 	self:ChooseLevel()
 	self:SetPosition(x, y)
+	self:Layout()
+end
+
+-- size and opacity: also run again when this kind's settings change
+function MapMirrorGatherPinMixin:Layout()
+	local g, look, base = self.gather, self.look, self.mmBase
+	if not (g and look and base) then return end
+	local kindSize, kindAlpha = MapMirrorPinStyle(self.mmKey)
+	local size = base * kindSize
 	self:SetSize(size, size)
 
 	local style = g.Style
@@ -272,6 +352,7 @@ function MapMirrorGatherPinMixin:OnAcquired(g, id, look, x, y, size)
 	ring:SetPoint("CENTER")
 	ring:SetSize(size * GATHER_RING_GROW, size * GATHER_RING_GROW)
 	ring:SetVertexColor(look.r, look.g, look.b)
+	ring:SetAlpha(kindAlpha)
 
 	local low = (style and style.ICON_CROP) or GATHER_CROP_LOW
 	local high = (style and style.ICON_CROP_HIGH) or GATHER_CROP_HIGH
@@ -280,10 +361,16 @@ function MapMirrorGatherPinMixin:OnAcquired(g, id, look, x, y, size)
 	icon:SetSize(size * GATHER_ICON_SHARE, size * GATHER_ICON_SHARE)
 	icon:SetTexCoord(low, high, low, high)
 	icon:SetTexture(look.icon)
+	icon:SetAlpha(kindAlpha)
+end
+
+function MapMirrorGatherPinMixin:ApplyStyle()
+	self:Layout()
 end
 
 function MapMirrorGatherPinMixin:OnReleased()
 	self.gather, self.id, self.look = nil, nil, nil
+	self.mmBase, self.mmKey = nil, nil
 	if MapCanvasPinMixin.OnReleased then
 		MapCanvasPinMixin.OnReleased(self)
 	end
@@ -519,7 +606,7 @@ function MapMirrorRoutePinMixin:Draw()
 			end
 			if u and last then
 				self.size = (p.walk and ROUTE_WALK_SIZE or ROUTE_LEG_SIZE) * scale * sizeMul
-				self.alpha = p.walk and ROUTE_WALK_ALPHA or ROUTE_LEG_ALPHA
+				self.alpha = (p.walk and ROUTE_WALK_ALPHA or ROUTE_LEG_ALPHA) * (opts.alpha or 1)
 				if p.walk then
 					self.tint = walkColor
 				else

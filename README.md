@@ -63,19 +63,34 @@ herb and ore icons that also arrive through "Addon icons" are left out then, so 
 gas and treasure icons still come through Addon icons). `/mapmirror gathermate` prints what the source sees; send that
 if no nodes show.
 
+### Pin lists: tick, size and opacity for every icon (0.29)
+The **Questie**, **Naowh Forever**, **OpenMap / OpenMapPlus**, **OneForAll**, **GatherMate2**, **HandyNotes** and **Other addons**
+pages each end in a list of the icons that addon puts on the mirror. Every row has:
+- a **tick**: show it or not,
+- a **Size (x)** slider and number box: a multiplier on top of the icon's normal size (0.2 - 4; the box takes more),
+- an **Opacity (%)** slider and number box (0 - 100).
+Changes show at once on the open mirror. Above each list: **Show all**, **Reset size and opacity** (for the rows in that list) and
+**Refresh list**. Rows: Questie, GatherMate2 and other addons' icon kinds (they appear once the mirror has drawn them; Questie's
+have plain names such as "Quest available"), HandyNotes plugins, herbs / ore / the route line (Naowh Forever, GatherMate2),
+friends / guild / boss markers (OpenMap), flight masters / zeppelins / ships / the tram / zone crossings (OneForAll). Questie and
+GatherMate2 also have a switch for all of their icons. Settings are saved in `MapMirrorDB.pinStyle`.
+Notes: sizes multiply the existing global sizes (gather icon size, flight master size on General, boss size is the boss row itself);
+HandyNotes pins are resized and faded from outside, so a plugin that redraws its pins resets them for a moment before MapMirror
+applies the setting again.
+
 ### Choosing single kinds of icons (`/mapmirror types`)
-Options > AddOns > MapMirror > Other addons > **Choose icon types...** (or `/mapmirror types`) lists every kind of
+Options > AddOns > MapMirror > Other addons > **Icon kinds** (inline in the page; `/mapmirror types` opens it) lists every kind of
 icon the mirror has copied from other addons (Questie's available / complete / object icons, GatherMate's, Naowh's,
 whatever registers with HereBeDragons), grouped by addon and with a small picture and the number on the zone shown,
-and every HandyNotes plugin, each with a tick. A kind only appears once the mirror has drawn it, so open the mirror
+each with a tick. HandyNotes plugins are listed the same way on the HandyNotes page, GatherMate2's kinds on the GatherMate2 page. A kind only appears once the mirror has drawn it, so open the mirror
 on a zone first. "Show all" clears the list. Naowh's route line and gather icons, TomTom, and the landmarks below
 have their own switches on their own pages. HandyNotes plugins are filtered by the name HandyNotes gives its pins;
 if a plugin stays after you untick it, tell me which one.
 
 ### OneForAll landmarks
 **Show OneForAll's landmarks** (Other addons page, `/mapmirror landmarks on|off`, off by default) draws OneForAll's
-flight masters, ships and zeppelins, the Deeprun Tram and zone crossings, each kind with its own tick and a size
-slider. OneForAll keeps this data private, so the data (and the icons) are copied into MapMirror
+flight masters, ships and zeppelins, the Deeprun Tram and zone crossings, each kind with its own tick. Flight masters
+have a size slider of their own (`lmFlightSize`); the other landmarks share a second one. OneForAll keeps this data private, so the data (and the icons) are copied into MapMirror
 (`LandmarkData.lua`, `Art/`); OneForAll doesn't have to be installed. Dungeon entrances are not copied: the game's own
 points of interest already show them.
 
@@ -165,8 +180,8 @@ continent than the one the mirror is showing are skipped.
 ## Fog of war (unexplored areas)
 The forever client hides the parts of a zone you haven't explored and gives addons no data to draw them, so
 the picture of the undiscovered parts has to ship inside an addon. MapMirror doesn't carry that data.
-Pick who draws unexplored areas on the mirror: the **Unexplored areas** button in the options page cycles
-through what's installed, or `/mapmirror fog veilmap|openmap|naowh|questie|dim|off`.
+Pick who draws unexplored areas on the mirror: the **Unexplored areas** drop-down in the options page lists
+what's installed, or `/mapmirror fog veilmap|openmap|naowh|questie|dim|off`.
 
 - **OpenMap**: see "OpenMap" below.
 - **Veilmap** (default): its tinted fog is drawn on Blizzard's secondary map, which the mirror is built on. MapMirror
@@ -252,6 +267,12 @@ instances the floor is picked from the sub-zone you're in, and **< >** arrows at
 instances the client has no map for), so world-map icons don't clutter a dungeon. Your own arrow and group dots stay on top.
 Settings panel: **OpenMap dungeon maps**, or `/mapmirror openmap dungeon|bosses on|off`.
 
+**Dungeon maps from** (a drop-down on the OpenMap page, under Dungeons, or `/mapmirror openmap maps auto|openmapplus|openmap|dj|client`) picks where the
+dungeon pictures come from: *Automatic* (the default: OpenMap / OpenMapPlus, Dungeon Journal where those have no bosses, then the
+game's own map), *OpenMapPlus*, *OpenMap*, *Dungeon Journal*, or *Game's own map* (nothing drawn over it). A fixed choice uses only
+that source; if it has nothing for a dungeon, the game's own map shows. It is separate from the OpenMap / OpenMapPlus *Source* setting
+below, which still decides the fog of war.
+
 ### Dungeon Journal (optional)
 [Dungeon Journal](https://www.curseforge.com/wow/addons/dungeonjournal) (the Forever build, `ForeverDungeonJournal`) has its own
 map pictures and boss positions for the dungeons it covers, including Forever's new ones. MapMirror reads them from
@@ -280,6 +301,33 @@ doesn't. Open the main map on the same zone first. Please include its output wit
 A layer Blizzard renamed or removed is skipped, not an error.
 
 
+## 0.28.0
+Flight master size reaches addon (Questie ...) icons: tick **Flight master size** on a kind in Other addons > Icon kinds
+(kinds whose picture is named flight / taxi are ticked for you). The list shows file names where the game can give them.
+
+## 0.27.1
+Keep me centered and the center button widen the pan margin to at least 50%, so you can be centered near the map's edge
+(with the default 10% the arrow stayed off center there).
+
+## 0.27.0
+The icon types list is inline (no pop-up); HandyNotes has its own page. The flight master size now also catches any pin
+whose template or picture says flight / taxi, and `/mapmirror flight` lists every kind of pin on the mirror.
+
+## 0.26.0
+The route line's settings are inline on Options > General (no pop-up; `/mapmirror route config` opens that page). A gear
+button on the mirror, top left by default, opens the settings; its corner, offsets and size are under General > Settings
+button.
+
+## 0.25.0
+Options: General holds the route line, gather icons and buttons; a **Sources** page (after General) holds every
+drop-down that picks a source; OneForAll, Veilmap and GatherMate2 have pages of their own. `/mapmirror flight` reports
+what is sizing the flight master icons.
+
+## 0.24.2
+Options: wider window; **General** is its own page under MapMirror (Misc merged into it); a **Change log** page. The
+flight master icon size (Options > General) applies to the game's own flight master pins, OneForAll's landmarks and
+other addons' flight master icons alike.
+
 ## 0.18.0
 
 - **Boss markers** are now children of the dungeon floor picture instead of separate pins, so they can't end up hidden under
@@ -293,7 +341,7 @@ A layer Blizzard renamed or removed is skipped, not an error.
   the side, in from the top / bottom, size) and each group can be switched off in Options > Naowh Forever (Buttons).
   `/mapmirror center` does the same from chat.
 - **Party dots on top**: the party / raid dots get a stacking level above every other pin (Options > General, "Party dots on top of everything").
-- **Misc** page in Options: bag bar size, a multiplier on its Edit Mode size (slider and a number box that takes any value; `/mapmirror bagscale 1.5`), and the
+- **Misc** options (now at the end of Options > General): bag bar size, a multiplier on its Edit Mode size (slider and a number box that takes any value; `/mapmirror bagscale 1.5`), and the
   "stop Veilmap re-centering the main map" switch moved here from Other addons.
 - **Fake positions hidden in dungeons**: where the game has no real map of the dungeon, your arrow, the party dots and OpenMap
   friends are hidden until the position has been seen to move with you (Options > General; `/mapmirror position` says why).

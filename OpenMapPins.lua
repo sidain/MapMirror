@@ -46,8 +46,8 @@ end
 
 function MapMirrorOpenMapPersonPinMixin:OnAcquired(person, x, y)
 	self.person = person
+	self.mmKey = person.friend and "om:friends" or "om:guild"   -- a friend who is also in the guild takes the friends' look
 	self:SetPosition(x, y)
-	self:SetSize(12, 12)
 
 	local dot = self.dot
 	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(DOT_ATLAS) then
@@ -61,6 +61,14 @@ function MapMirrorOpenMapPersonPinMixin:OnAcquired(person, x, y)
 	else
 		dot:SetVertexColor(1, 1, 1)
 	end
+	self:ApplyStyle()
+end
+
+-- size and opacity of the dot: also run again when the friends' / guild settings change
+function MapMirrorOpenMapPersonPinMixin:ApplyStyle()
+	local size, alpha = MapMirrorPinStyle(self.mmKey)
+	self:SetSize(12 * size, 12 * size)
+	if self.dot then self.dot:SetAlpha(alpha) end
 end
 
 function MapMirrorOpenMapPersonPinMixin:OnMouseEnter()
@@ -281,8 +289,10 @@ local function LayoutBosses(pin)
 	local db = _G.MapMirrorDB
 	local size = math.max(0.1, tonumber(db and db.bossSize) or 1)   -- the boss marker size setting
 	local inv = size / scale
+	local _, alpha = MapMirrorPinStyle("om:boss")   -- the boss markers' opacity (their size is bossSize above)
 	for _, m in ipairs(list) do
 		if m.placed then
+			m:SetAlpha(alpha)
 			m:SetScale(inv)
 			m:ClearAllPoints()
 			-- (an offset is counted in the marker's own scale, so it is divided by it)
