@@ -210,6 +210,31 @@ too, even in a fully explored zone, and maps with no explored overlay at all (ci
 never entered) are left alone. It is off by default. Choosing it turns Veilmap's mirror fog off so they don't stack.
 Quest area highlights and everything else stay above the tint.
 
+## Blizzard icons page (0.30)
+Options > AddOns > MapMirror > **Blizzard icons** lists the game's own icons on the mirror, each kind with a tick, a **Size (x)**
+slider and an **Opacity (%)** slider (and number boxes), like the other pin lists: town and zone icons (inn, mailbox ...), event
+icons, gossip, flight points, pet tamers, dungeon / raid entrances, Delve entrances, dig sites. The **Points of interest** switch
+is still the master switch (it is on this page too). Size and opacity reach the game's pins from outside, so a pin the game
+redraws resets for a moment before they are applied again. Layers the main map has beyond these eight follow the master switch only.
+
+## Dungeon and raid entrances (0.30)
+Questie draws no entrances, and on some clients the game's own entrance layer has nothing for a zone, so MapMirror can draw them
+(Options > Blizzard icons > Added by MapMirror, `/mapmirror entrances [on|off]`). Where they come from, first match wins:
+1. the game's own list (`C_EncounterJournal.GetDungeonEntrancesForMap`): then Blizzard's entrance layer draws them (and MapMirror
+   adds nothing) while that layer is ticked on the Blizzard icons page;
+2. **Questie's zone database** (`ZoneDB`, read at run time, nothing copied);
+3. `EntranceData.lua`: your own list, one line per door (format in the file).
+Icons are the game's Dungeon / Raid pictures where the client has them, else MapMirror's own (`Art/entrance_dungeon.tga`,
+`entrance_raid.tga`). Raid or dungeon is told from the instance's name. `/mapmirror entrances` prints what each source has for the
+map on the mirror; send that if doors are missing or in the wrong place.
+
+## Caves and mines (0.30)
+Out in the world the game keeps the zone's map for you even in a cave or mine that has a map of its own. With **Caves and mines**
+on (Options > General, `/mapmirror caves on|off`) MapMirror looks for a dungeon-type or "micro" map named like the sub-zone you
+stand in (and belonging to the zone), and shows it. A dungeon-type map is used straight away; a micro map only while you are indoors
+or on its patch of the zone, so a town with a micro map is not swapped for it. `/mapmirror caves` prints the sub-zone, what it
+found under that name and why it did or didn't switch.
+
 ## Dungeons and other instances
 The mirror shows the map for wherever you stand, and switches when you change floors (checked every half
 second and on zone/indoor events).
@@ -364,3 +389,14 @@ AddOns > MapMirror > **OpenMap / OpenMapPlus** > Source: *Automatic* (OpenMapPlu
 *OpenMap*; `/mapmirror openmap source auto|openmap|openmapplus`. Pick *Unexplored areas: OpenMap / OpenMapPlus* on the General page
 for the fog. OpenMapPlus's painted dungeon floors are drawn too. OpenMapPlus doesn't share players' places, so the friends / guild dots
 still only show people who run the original OpenMap. `/mapmirror openmap` prints which one is in use.
+
+## 0.31: precedence, detected addons, per-addon ticks
+- **Sources page** now starts with **Addons MapMirror found** (what is loaded) and **Order of precedence** (Up / Down). When two
+  sources draw the same flight master, dungeon / raid door or herb / ore node at the same place, the higher one keeps its icon and the
+  lower one's pin is hidden. Icons from one source never hide each other; icons nobody else draws are never hidden. Default order:
+  Blizzard, Naowh Forever, Questie, HandyNotes, OneForAll, GatherMate2, other.
+- The single "Icons from other addons" switch is gone. Each addon's page has **Use <addon>'s icons** (Blizzard, Naowh Forever, Questie,
+  HandyNotes, GatherMate2, OneForAll, TomTom; every other addon that has drawn icons gets a tick on Other addons). Doubles are allowed.
+- **Doors**: all sources are merged (the game's list no longer hides Questie's / EntranceData.lua's). Hyjal's dungeon and raid both show.
+- **Blizzard flight points**: if the game's flight layer is on and ticked but draws nothing while the taxi list has points for the map,
+  MapMirror draws them itself. `/mapmirror entrances` prints how many the game lists for the map.

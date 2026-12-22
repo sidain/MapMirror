@@ -3,6 +3,7 @@
 	<Script file="Pins.lua"/>
 	<Script file="OpenMapPins.lua"/>
 	<Script file="Landmarks.lua"/>
+	<Script file="Entrances.lua"/>
 
 	<!-- A TomTom waypoint marker on the mirror map. -->
 	<Frame name="MapMirrorTomTomPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorTomTomPinMixin" virtual="true">
@@ -97,6 +98,16 @@
 	<!-- One of OneForAll's map landmarks (flight master, ship / zeppelin / tram, zone crossing). -->
 	<Frame name="MapMirrorLandmarkPinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorLandmarkPinMixin" virtual="true">
 		<Size x="20" y="20"/>
+		<Layers>
+			<Layer level="OVERLAY">
+				<Texture parentKey="icon" setAllPoints="true"/>
+			</Layer>
+		</Layers>
+	</Frame>
+
+	<!-- A dungeon or raid entrance (the game's own list, Questie's database or EntranceData.lua). -->
+	<Frame name="MapMirrorEntrancePinTemplate" hidden="true" enableMouse="true" mixin="MapMirrorEntrancePinMixin" virtual="true">
+		<Size x="22" y="22"/>
 		<Layers>
 			<Layer level="OVERLAY">
 				<Texture parentKey="icon" setAllPoints="true"/>

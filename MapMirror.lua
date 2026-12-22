@@ -60,6 +60,10 @@ local DEFAULTS = {
 	showGroup    = true,  -- party / raid member dots (Blizzard's "show party members")
 	clamp        = true,  -- keep the map on screen
 	poi          = true,  -- Blizzard's own points of interest (see POI_MIXINS)
+	hiddenBlizz  = {},    -- kinds of Blizzard icon switched off on the mirror (key = area, event, gossip, flight, tamer, dungeon, delve, dig); Blizzard icons page
+	entrances    = true,  -- dungeon and raid entrances drawn by MapMirror (Entrances.lua): the game's list, Questie's database, EntranceData.lua
+	hiddenEntrances = {}, -- entrance kinds switched off (dungeon, raid)
+	caveMaps     = true,  -- inside a cave or mine that has a map of its own, show that map (Ext.CaveMapForPlayer)
 	instanceMaps = true,  -- show the dungeon's own map when the client says it has none for you
 	playerMarker = true,  -- own "you are here" arrow when the map has no player position (instances)
 	primeMainMap = true,  -- once per session, open and close the main world map unseen so pin tooltips work on the mirror from the start
@@ -91,7 +95,8 @@ local DEFAULTS = {
 	lmFlightSize = 1.0,   -- 0.3 - 4     size of the flight master icons (their own setting, apart from the other landmarks)
 	dungeonPos   = true,  -- in a dungeon the game hides: work your position out from flight masters (DungeonLocator.lua)
 	dungeonPosMethod = "auto", -- how: auto (the method that works) | screen (marker positions on the screen) | distance (arrow distances)
-	addonIcons   = true,  -- icons other addons draw via HereBeDragons (Questie, GatherMate, ...)
+	addonIcons   = true,  -- always on since 0.31 (each addon's page has its own "use this addon's icons" tick; hiddenOwners holds them)
+	precedence   = {},    -- order of the icon sources, best first (Sources page); empty = the default order, see Ext.PREC_DEFAULT
 	fog          = true,  -- true while fogSource is "veilmap" (drives Veilmap's Battlefield Map fog, see ApplyFog)
 	fogSource    = "veilmap", -- who draws unexplored areas on the mirror: veilmap | openmap | naowh | questie | dim | none
 	keepMainMap  = true,  -- stop Veilmap re-centering the main (M) world map every time it opens
@@ -192,6 +197,7 @@ function Ext.RefreshSoon(name)
 			local map = provider and provider:GetMap()
 			if map and map:IsShown() then pcall(provider.RefreshAllData, provider) end
 		end
+		Ext.PrecedenceSoon()
 	end)
 end
 
@@ -222,6 +228,16 @@ function Ext.RestyleSoon(key)
 				end
 			end
 		end
+		-- the game's own icons (Blizzard icons page) are sized and faded from outside
+		do
+			local need = all
+			if not need then
+				for k in pairs(keys) do
+					if type(k) == "string" and k:find("^bz:") then need = true; break end
+				end
+			end
+			if need then pcall(Ext.ScaleFlightPins) end
+		end
 		-- the boss markers (children of a dungeon floor) and the route line (dots drawn by one pin) are laid out again
 		if all or keys["om:boss"] then
 			local OM = _G.MapMirrorOpenMap
@@ -232,6 +248,171 @@ function Ext.RestyleSoon(key)
 		end
 	end)
 end
+
+----------------------------------------------------------------------
+-- the addons MapMirror can work with, and the order of precedence (0.31)
+----------------------------------------------------------------------
+
+function Ext.Loaded(name)
+	return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded(name) and true or false
+end
+
+-- every addon MapMirror has code for; detect() says whether it is loaded now
+Ext.SUPPORTED = {
+	{ name = "Naowh Forever", detect = function() return Ext.Loaded("NaowhForever") or Ext.Loaded("NaowhForever_QoL") or Ext.Loaded("NaowhForever_Utilities") or _G.NaowhForever ~= nil end,
+		what = "route line, herb / ore icons" },
+	{ name = "Questie", detect = function() return type(_G.QuestieLoader) == "table" or Ext.Loaded("Questie") end,
+		what = "quest, town service and flight icons; dungeon doors" },
+	{ name = "HandyNotes", detect = function() return type(_G.HandyNotes) == "table" or Ext.Loaded("HandyNotes") end,
+		what = "every plugin's icons" },
+	{ name = "GatherMate2", detect = function() return Ext.Loaded("GatherMate2") or type(_G.GatherMate2) == "table" end,
+		what = "herb, ore and other nodes" },
+	{ name = "TomTom", detect = function() return type(_G.TomTom) == "table" or Ext.Loaded("TomTom") end,
+		what = "waypoints" },
+	{ name = "Routes", detect = function() return type(_G.Routes) == "table" or Ext.Loaded("Routes") end,
+		what = "routes (through HereBeDragons)" },
+	{ name = "OpenMap", detect = function() return Ext.Loaded("OpenMap") end,
+		what = "friends, guild, fog, dungeon floors, bosses" },
+	{ name = "OpenMapPlus", detect = function() return Ext.Loaded("OpenMapPlus") end,
+		what = "fog, dungeon floors, bosses" },
+	{ name = "Dungeon Journal", detect = function() return Ext.Loaded("ForeverDungeonJournal") end,
+		what = "dungeon maps and bosses" },
+	{ name = "Veilmap", detect = function() return type(_G.Veilmap) == "table" or Ext.Loaded("Veilmap") end,
+		what = "unexplored-area pictures" },
+}
+
+Ext.SOURCE_LABEL = {
+	blizzard = "Blizzard (the game's own icons)", naowh = "Naowh Forever", questie = "Questie", handynotes = "HandyNotes",
+	oneforall = "OneForAll landmarks", gathermate = "GatherMate2", other = "Other addons, MapMirror's own lists",
+}
+Ext.PREC_DEFAULT = { "blizzard", "naowh", "questie", "handynotes", "oneforall", "gathermate", "other" }
+
+function Ext.PrecedenceList()
+	local out, seen = {}, {}
+	for _, id in ipairs(DB and DB.precedence or {}) do
+		if Ext.SOURCE_LABEL[id] and not seen[id] then seen[id] = true; out[#out + 1] = id end
+	end
+	for _, id in ipairs(Ext.PREC_DEFAULT) do
+		if not seen[id] then out[#out + 1] = id end
+	end
+	return out
+end
+
+function Ext.OwnerSource(owner)
+	local o = tostring(owner):lower()
+	if o:find("questie", 1, true) then return "questie" end
+	if o:find("gathermate", 1, true) then return "gathermate" end
+	if o:find("naowh", 1, true) then return "naowh" end
+	return "other"
+end
+
+-- is this owner's copied icons switched off? (its own tick on its page; Naowh Forever's covers everything of Naowh's)
+function Ext.OwnerHidden(owner)
+	local h = DB and DB.hiddenOwners
+	if not h then return false end
+	return (h[owner] or (Ext.OwnerSource(owner) == "naowh" and h._naowh)) and true or false
+end
+
+-- Which source a pin on the mirror belongs to, and what kind of thing it is: only icons of the same category can
+-- be the same icon. Returns nil for pins that take no part (quests, you, the group ...).
+function Ext.ClassifyPin(pin, template)
+	if pin.mmSrc and pin.mmCat then return pin.mmSrc, pin.mmCat end
+	local key = pin.mmKey
+	if template:find("^MapMirror") then
+		if type(key) ~= "string" then return nil end
+		if key == "lm:flight" then return "oneforall", "flight" end
+		local gsrc, gkind = key:match("^gather:([^:]+):([^:]+)")
+		if gsrc then return gsrc == "naowh" and "naowh" or "gathermate", gkind end
+		local owner, id = key:match("^(.-)|(.+)$")
+		if owner then
+			local cat
+			local lid = id:lower()
+			if pin.isFlight then cat = "flight"
+			elseif lid:find("herb", 1, true) then cat = "herb"
+			elseif lid:find("node_ore", 1, true) or lid:find("vein", 1, true) or lid:find("mining", 1, true) then cat = "ore" end
+			if cat then return Ext.OwnerSource(owner), cat end
+		end
+		return nil
+	end
+	local kind = Ext.BlizzKindOfTemplate and Ext.BlizzKindOfTemplate(template)
+	if kind == "flight" then return "blizzard", "flight" end
+	if kind == "dungeon" then
+		local raid = false
+		for _, name in ipairs(Ext.PinPictures and Ext.PinPictures(pin) or {}) do
+			if name:lower():find("raid", 1, true) then raid = true end
+		end
+		return "blizzard", raid and "entrance:raid" or "entrance:dungeon"
+	end
+	local plugin = pin.pluginName or pin.plugin
+	if type(plugin) == "string" and Ext.PinLooksFlight and Ext.PinLooksFlight(pin) then return "handynotes", "flight" end
+	return nil
+end
+
+Ext.PREC_GAP = { flight = 0.012, ["entrance:dungeon"] = 0.012, ["entrance:raid"] = 0.012, herb = 0.006, ore = 0.006 }
+
+-- Two addons drawing the same flight master, door or herb / ore node at (nearly) the same place: the pin from the
+-- source that is higher in the order of precedence stays, the other is hidden. Pins from one source never hide each other.
+function Ext.ApplyPrecedence()
+	local map = _G.BattlefieldMapFrame
+	if not (DB and map and type(map.pinPools) == "table") then return end
+	local rank = {}
+	for i, id in ipairs(Ext.PrecedenceList()) do rank[id] = i end
+	local items = {}
+	for template, pool in pairs(map.pinPools) do
+		if type(template) == "string" and pool.EnumerateActive then
+			for pin in pool:EnumerateActive() do
+				local src, cat = Ext.ClassifyPin(pin, template)
+				local x, y = pin.normalizedX, pin.normalizedY
+				if src and Ext.PREC_GAP[cat] and type(x) == "number" and type(y) == "number" then
+					items[#items + 1] = { pin = pin, src = src, cat = cat, x = x, y = y, rank = rank[src] or 99, n = #items }
+				elseif pin.mmPrecHidden then
+					pin.mmPrecHidden = nil
+					pcall(pin.Show, pin)
+				end
+			end
+		end
+	end
+	table.sort(items, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.n < b.n end)
+	local kept = {}
+	for _, it in ipairs(items) do
+		local gap = Ext.PREC_GAP[it.cat]
+		local cx, cy = math.floor(it.x / gap), math.floor(it.y / gap)
+		local hide = false
+		for dx = -1, 1 do
+			for dy = -1, 1 do
+				local list = kept[it.cat .. ":" .. (cx + dx) .. ":" .. (cy + dy)]
+				if list then
+					for _, o in ipairs(list) do
+						if o.src ~= it.src and math.abs(o.x - it.x) < gap and math.abs(o.y - it.y) < gap then hide = true end
+					end
+				end
+			end
+		end
+		if hide then
+			it.pin.mmPrecHidden = true
+			if it.pin:IsShown() then pcall(it.pin.Hide, it.pin) end
+		else
+			local k = it.cat .. ":" .. cx .. ":" .. cy
+			kept[k] = kept[k] or {}
+			kept[k][#kept[k] + 1] = it
+			if it.pin.mmPrecHidden then
+				it.pin.mmPrecHidden = nil
+				pcall(it.pin.Show, it.pin)
+			end
+		end
+	end
+end
+
+Ext.precPending = false
+function Ext.PrecedenceSoon()
+	if Ext.precPending then return end
+	Ext.precPending = true
+	C_Timer.After(0.4, function()
+		Ext.precPending = false
+		pcall(Ext.ApplyPrecedence)
+	end)
+end
+_G.MapMirrorPrecedenceSoon = Ext.PrecedenceSoon
 
 local function Note(msg)
 	log[#log + 1] = msg
@@ -1002,7 +1183,7 @@ function MapMirrorHBDProviderMixin:RefreshAllData()
 						Ext.seenTypes[key] = seen
 					end
 					seen.here = seen.here + 1
-					local skip = hidden[key] or hiddenOwners[owner]
+					local skip = hidden[key] or hiddenOwners[owner] or Ext.OwnerHidden(owner)
 						or (skipGM and owner == "GatherMate2" and tex ~= nil and skipGM[tostring(tex):lower()])
 					if not skip then
 						map:AcquirePin(HBD_PIN, icon, x, y, level, Ext.IsFlightKind(key, seen), key)
@@ -1400,12 +1581,108 @@ function Ext.FloorForFix()
 	if best and not badMaps[best] then return best end
 end
 
+-- Caves, mines and the like out in the world. The client picks the zone's map for you there, even when the place has a
+-- map of its own (a dungeon-type map, or a "micro" map) that is a child of the zone. They are found by the name of the
+-- sub-zone you stand in (Fargodeep Mine ...): one scan of every map the client knows builds the index, once.
+Ext.MICRO_MAP_TYPE, Ext.ORPHAN_MAP_TYPE = 5, 6
+Ext.caveCache = {}     -- "base|name" -> { id, mapType } or false (Ext.caveIndex: normalized name -> list of { id, mapType, parent })
+
+function Ext.CaveIndex()
+	if Ext.caveIndex then return Ext.caveIndex end
+	local caveIndex = {}
+	Ext.caveIndex = caveIndex
+	if not (C_Map and C_Map.GetMapInfo) then return caveIndex end
+	for mapID = 1, MAP_SCAN_LIMIT do
+		local ok, info = pcall(C_Map.GetMapInfo, mapID)
+		if ok and type(info) == "table" and type(info.name) == "string"
+			and (info.mapType == DUNGEON_MAP_TYPE or info.mapType == Ext.MICRO_MAP_TYPE or info.mapType == Ext.ORPHAN_MAP_TYPE) then
+			local n = NormalizeName(info.name)
+			local list = caveIndex[n]
+			if not list then list = {}; caveIndex[n] = list end
+			list[#list + 1] = { id = mapID, mapType = info.mapType, parent = info.parentMapID }
+		end
+	end
+	for _, list in pairs(caveIndex) do   -- dungeon-type maps first, then the lowest id
+		table.sort(list, function(a, b)
+			if (a.mapType == DUNGEON_MAP_TYPE) ~= (b.mapType == DUNGEON_MAP_TYPE) then return a.mapType == DUNGEON_MAP_TYPE end
+			return a.id < b.id
+		end)
+	end
+	return caveIndex
+end
+
+-- is the map `id` part of the world map `base` (a child, grandchild ... of it, or in the same world as you)?
+function Ext.CaveBelongsTo(entry, base)
+	local parent, guard = entry.parent, 0
+	while parent and parent ~= 0 and guard < 8 do
+		if parent == base then return true end
+		local pi = C_Map.GetMapInfo(parent)
+		parent = pi and pi.parentMapID
+		guard = guard + 1
+	end
+	if CreateVector2D and C_Map.GetWorldPosFromMapPos and GetInstanceInfo then
+		local ok, inst = pcall(C_Map.GetWorldPosFromMapPos, entry.id, CreateVector2D(0.5, 0.5))
+		return ok and inst ~= nil and inst == select(8, GetInstanceInfo())
+	end
+	return false
+end
+
+function Ext.InsideMapRect(id, base)
+	if not (C_Map.GetMapRectOnMap and C_Map.GetPlayerMapPosition) then return false end
+	local ok, l, r, t, b = pcall(C_Map.GetMapRectOnMap, id, base)
+	local pos = ok and C_Map.GetPlayerMapPosition(base, "player")
+	if not (ok and l and pos and pos.GetXY) then return false end
+	local x, y = pos:GetXY()
+	return type(x) == "number" and x >= l and x <= r and y >= t and y <= b
+end
+
+-- the map of the cave / mine you are in on the world map `base`, or nil. Returns the sub-zone name it went by too.
+function Ext.CaveMapForPlayer(base)
+	if not (DB and DB.caveMaps and base and C_Map and C_Map.GetMapInfo) then return nil end
+	if IsInInstance and IsInInstance() then return nil end
+	local info = C_Map.GetMapInfo(base)
+	if not info or info.mapType == DUNGEON_MAP_TYPE or info.mapType == Ext.MICRO_MAP_TYPE or info.mapType == Ext.ORPHAN_MAP_TYPE then
+		return nil   -- the client already gave you the place's own map
+	end
+	local zone = NormalizeName(info.name)
+	local seen = {}
+	for _, name in ipairs({ GetSubZoneText and GetSubZoneText() or "", GetMinimapZoneText and GetMinimapZoneText() or "" }) do
+		local norm = NormalizeName(name)
+		if norm ~= "" and norm ~= zone and not seen[norm] then
+			seen[norm] = true
+			local key = base .. "|" .. norm
+			local hit = Ext.caveCache[key]
+			if hit == nil then
+				hit = false
+				for _, entry in ipairs(Ext.CaveIndex()[norm] or {}) do
+					if entry.id ~= base and (not C_Map.MapHasArt or C_Map.MapHasArt(entry.id)) and Ext.CaveBelongsTo(entry, base) then
+						hit = entry
+						break
+					end
+				end
+				Ext.caveCache[key] = hit
+			end
+			-- a dungeon-type map is a place of its own; a micro map also needs you to be inside it (indoors, or on its patch of the zone)
+			if hit and not badMaps[hit.id]
+				and (hit.mapType == DUNGEON_MAP_TYPE or (IsIndoors and IsIndoors()) or Ext.InsideMapRect(hit.id, base)) then
+				return hit.id, name
+			end
+		end
+	end
+	return nil
+end
+
 local function DesiredMapID()
 	local instanceMap = InstanceMapForPlayer()
 	if instanceMap and not badMaps[instanceMap] then
 		return Ext.FloorForFix() or instanceMap
 	end
-	return MapUtil and MapUtil.GetDisplayableMapForPlayer and MapUtil.GetDisplayableMapForPlayer()
+	local base = MapUtil and MapUtil.GetDisplayableMapForPlayer and MapUtil.GetDisplayableMapForPlayer()
+	if base and DB and DB.caveMaps then
+		local ok, cave = pcall(Ext.CaveMapForPlayer, base)
+		if ok and cave then return cave end
+	end
+	return base
 end
 
 -- Keep the mirror on the map you are standing in (dungeon floors change without a zone event),
@@ -1596,30 +1873,57 @@ function Ext.PinLooksFlight(pin)
 	return false
 end
 
+-- Which kind of Blizzard icon a pin template is (the keys of the Blizzard icons page), judged by the template's name.
+function Ext.BlizzKindOfTemplate(template)
+	if type(template) ~= "string" then return nil end
+	local t = template:lower()
+	if t:find("^mapmirror") then return nil end
+	if t:find("dungeonentrance", 1, true) then return "dungeon" end
+	if t:find("delveentrance", 1, true) then return "delve" end
+	if t:find("digsite", 1, true) then return "dig" end
+	if t:find("pettamer", 1, true) then return "tamer" end
+	if t:find("gossip", 1, true) then return "gossip" end
+	if t:find("flight", 1, true) or t:find("taxi", 1, true) then return "flight" end
+	if t:find("areapoi", 1, true) then return t:find("event", 1, true) and "event" or "area" end
+	return nil
+end
+
 -- Flight master pins of anyone's (the game's, HandyNotes plugins', ...) get the flight master size: a pin counts as
--- one when its template's name or one of its pictures says flight / taxi. Their scale is multiplied by lmFlightSize
--- every time the canvas sets it. Our own pins (OneForAll landmarks, copies of addon icons) size themselves.
+-- one when its template's name or one of its pictures says flight / taxi. The game's own icons (Blizzard icons page)
+-- also get the size and opacity of their kind. A pin's scale is multiplied by both every time the canvas sets it.
+-- Our own pins (OneForAll landmarks, entrances, copies of addon icons) size themselves.
 function Ext.ScaleFlightPins()
 	local map = BattlefieldMapFrame
 	if not (map and type(map.pinPools) == "table") then return end
 	for template, pool in pairs(map.pinPools) do
 		if type(template) == "string" and not template:find("^MapMirror") and pool.EnumerateActive then
 			local byName = Ext.IsFlightTemplate(template)
+			local kind = Ext.BlizzKindOfTemplate(template)
+			local size, alpha = 1, 1
+			if kind then size, alpha = MapMirrorPinStyle("bz:" .. kind) end
 			for pin in pool:EnumerateActive() do
 				local flight = byName or Ext.PinLooksFlight(pin)
-				if flight and not pin.mmFlightHooked and pin.ApplyCurrentScale then
+				if (flight or kind) and not pin.mmFlightHooked and pin.ApplyCurrentScale then
 					pin.mmFlightHooked = true
 					hooksecurefunc(pin, "ApplyCurrentScale", function(self)
-						local m = DB and tonumber(DB.lmFlightSize) or 1
-						if self.mmFlight and m ~= 1 then
+						local m = (self.mmFlight and DB and tonumber(DB.lmFlightSize) or 1) * (self.mmBzSize or 1)
+						if m ~= 1 then
 							self:SetScale(self:GetScale() * m)
 							if self.ApplyCurrentPosition then self:ApplyCurrentPosition() end
 						end
 					end)
 				end
-				if flight or pin.mmFlight then
+				if flight or pin.mmFlight or kind or pin.mmBzSize then
 					pin.mmFlight = flight or nil   -- (a pooled pin reused for something else goes back to normal)
+					pin.mmBzSize = (kind and size ~= 1) and size or nil
 					if pin.ApplyCurrentScale then pcall(pin.ApplyCurrentScale, pin) end
+				end
+				if kind and alpha ~= 1 then
+					pin.mmBzAlpha = true
+					pcall(pin.SetAlpha, pin, alpha)
+				elseif pin.mmBzAlpha then
+					pin.mmBzAlpha = nil
+					pcall(pin.SetAlpha, pin, 1)
 				end
 			end
 		end
@@ -2606,6 +2910,15 @@ local EXTERNAL = {
 			return CreateFromMixins(MapMirrorLandmarkProviderMixin)
 		end,
 	},
+	entrances = {
+		label = "Dungeon and raid entrances",
+		available = function()
+			return type(MapMirrorEntranceProviderMixin) == "table" and type(MapMirrorEntrancePinMixin) == "table"
+		end,
+		create = function()
+			return CreateFromMixins(MapMirrorEntranceProviderMixin)
+		end,
+	},
 	-- OpenMap (OpenMapLink.lua)
 	openMapPeople = {
 		label = "OpenMap friends and guild",
@@ -2729,6 +3042,24 @@ end
 
 local poiProviders      -- provider instances in the POI group, built once
 local poiOnMap = {}     -- provider -> true while attached to the map
+Ext.poiNames = {}       -- provider -> name of the mixin it was made from
+-- the mixins that have a row (tick, size, opacity) on the Blizzard icons page; any other POI provider follows the master switch only
+Ext.BZ_BY_MIXIN = {
+	AreaPOIDataProviderMixin = "area", AreaPOIEventDataProviderMixin = "event", GossipDataProviderMixin = "gossip",
+	FlightPointDataProviderMixin = "flight", PetTamerDataProviderMixin = "tamer", DungeonEntranceDataProviderMixin = "dungeon",
+	DelveEntranceDataProviderMixin = "delve", DigSiteDataProviderMixin = "dig",
+}
+
+-- does Entrances.lua leave the game's own entrance list to Blizzard's layer?
+function MapMirrorBlizzardDrawsEntrances()
+	return (DB and DB.poi and not (DB.hiddenBlizz and DB.hiddenBlizz.dungeon) and type(_G.DungeonEntranceDataProviderMixin) == "table") and true or false
+end
+
+function Ext.ProviderWanted(provider, master)
+	if not master then return false end
+	local kind = Ext.BZ_BY_MIXIN[Ext.poiNames[provider] or ""]
+	return not (kind and DB and DB.hiddenBlizz and DB.hiddenBlizz[kind])
+end
 
 -- Blizzard builds providers with CreateFromMixins, so an instance carries the mixin's
 -- own function objects; matching RefreshAllData tells us which mixin it came from.
@@ -2773,6 +3104,7 @@ local function AddParityProviders(map, seen)
 					secure(map.AddDataProvider, map, added)
 					seen[added] = true
 					poiOnMap[added] = true
+					Ext.poiNames[added] = name
 					poiProviders[#poiProviders + 1] = added
 				end)
 				Note(ok and ("poi parity with main map, added: " .. name)
@@ -2797,6 +3129,7 @@ local function CollectPOI(map)
 					if not seen[provider] then
 						seen[provider] = true
 						poiOnMap[provider] = true
+						Ext.poiNames[provider] = name
 						poiProviders[#poiProviders + 1] = provider
 					end
 				end
@@ -2807,6 +3140,7 @@ local function CollectPOI(map)
 					secure(map.AddDataProvider, map, provider)
 					seen[provider] = true
 					poiOnMap[provider] = true
+					Ext.poiNames[provider] = name
 					poiProviders[#poiProviders + 1] = provider
 				end)
 				Note(ok and ("poi added: " .. name) or ("poi FAILED: " .. name .. " -> " .. tostring(err)))
@@ -2822,14 +3156,18 @@ local function SyncPOI(map, wanted)
 		CollectPOI(map)
 	end
 	for _, provider in ipairs(poiProviders) do
-		if wanted and not poiOnMap[provider] then
+		local want = Ext.ProviderWanted(provider, wanted)
+		if want and not poiOnMap[provider] then
 			pcall(secure, map.AddDataProvider, map, provider)
 			poiOnMap[provider] = true
-		elseif not wanted and poiOnMap[provider] then
+		elseif not want and poiOnMap[provider] then
 			pcall(secure, map.RemoveDataProvider, map, provider)
 			poiOnMap[provider] = nil
 		end
 	end
+	-- whether the game's own entrance layer is drawing decides what Entrances.lua draws
+	if MapMirrorEntrancesReset then MapMirrorEntrancesReset() end
+	Ext.RefreshSoon("entrances")
 end
 
 -- OpenMap's three extras. Called again when OpenMap loads after us.
@@ -2851,6 +3189,7 @@ local function SyncAll(map)
 	SyncExternal(map, "route", DB.route)
 	SyncExternal(map, "gather", DB.gather)
 	SyncExternal(map, "landmarks", DB.landmarks)
+	SyncExternal(map, "entrances", DB.entrances)
 	SyncOpenMap(map)
 end
 
@@ -2889,11 +3228,12 @@ local function Setup()
 		hooksecurefunc(map, "RefreshAlpha", ApplyAlpha)
 	end
 	if map.RefreshAllDataProviders then
-		hooksecurefunc(map, "RefreshAllDataProviders", function() pcall(Ext.ScaleFlightPins) end)
+		hooksecurefunc(map, "RefreshAllDataProviders", function() pcall(Ext.ScaleFlightPins); Ext.PrecedenceSoon() end)
 	end
 	if map.AcquirePin then   -- a flight master pin acquired on its own (a provider refreshing itself) is sized too
 		hooksecurefunc(map, "AcquirePin", function(_, template)
-			if Ext.IsFlightTemplate(template) then pcall(Ext.ScaleFlightPins) end
+			if Ext.IsFlightTemplate(template) or Ext.BlizzKindOfTemplate(template) then pcall(Ext.ScaleFlightPins) end
+			Ext.PrecedenceSoon()
 		end)
 		map:HookScript("OnShow", function() C_Timer.After(1, function() pcall(Ext.ScaleFlightPins) end) end)
 	end
@@ -3278,6 +3618,12 @@ local function NewPage(canvas, scrollName)
 		local c = MakeCheck(p, self.y, label, get, set)
 		self.y = self.y - 30
 		return c
+	end
+
+	-- a widget of your own: build(parent, y) draws it from y downwards and it takes `height` pixels
+	function page:Raw(height, build)
+		build(p, self.y)
+		self.y = self.y - height
 	end
 
 	function page:Slider(label, minV, maxV, step, fmt, get, set, withInput)
@@ -3964,6 +4310,9 @@ local function BuildGeneralPage(canvas)
 	pg:Check("Dungeon maps (instances)",
 		function() return DB.instanceMaps end,
 		function(v) DB.instanceMaps = v; FollowPlayer() end)
+	pg:Check("Caves and mines: show the place's own map when I'm inside",
+		function() return DB.caveMaps end,
+		function(v) DB.caveMaps = v; wipe(Ext.caveCache); FollowPlayer() end)
 
 	pg:Header("Flight masters")
 	pg:Slider("Flight master icon size", 0.3, 4, 0.05, "%.2f",
@@ -3982,6 +4331,78 @@ end
 -- Sources: every "who supplies this?" choice in one place.
 local function BuildSourcesPage(canvas)
 	local pg = NewPage(canvas, "MapMirrorOptionsScrollSources")
+	pg:Header("Addons MapMirror found")
+	pg:Note("The addons MapMirror knows how to work with. Each one that is loaded has its own page here with a tick for using its icons.")
+	local found, missing = {}, {}
+	for _, a in ipairs(Ext.SUPPORTED) do
+		if a.detect() then found[#found + 1] = a else missing[#missing + 1] = a.name end
+	end
+	pg:Raw(math.max(1, #found + 1) * 16 + 6, function(parent, y)
+		local line = 0
+		local function put(text, template)
+			local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
+			fs:SetPoint("TOPLEFT", 20, y - line * 16)
+			fs:SetWidth(PAGE_WIDTH - 50)
+			fs:SetJustifyH("LEFT")
+			fs:SetText(text)
+			line = line + 1
+		end
+		put("|cff40ff40Blizzard's own map icons|r  (always there)")
+		for _, a in ipairs(found) do put("|cff40ff40" .. a.name .. "|r  (" .. a.what .. ")") end
+	end)
+	if #missing > 0 then pg:Note("Not loaded: " .. table.concat(missing, ", ") .. ". OneForAll's landmarks need no addon (their data is built in).") end
+
+	pg:Header("Order of precedence")
+	pg:Note("When two sources draw the same icon at the same place (a flight master, a dungeon or raid entrance, an herb or ore node) the source higher in this list keeps its icon and the lower one's is hidden. Icons from the same source never hide each other, and icons nobody else draws are never hidden. Use Up and Down to move a source.")
+	pg:Raw(#Ext.PREC_DEFAULT * 26 + 6, function(parent, y)
+		local rows = {}
+		local function loadedOf(id)
+			if id == "blizzard" or id == "oneforall" or id == "other" then return true end
+			local want = ({ naowh = "Naowh Forever", questie = "Questie", handynotes = "HandyNotes", gathermate = "GatherMate2" })[id]
+			for _, a in ipairs(Ext.SUPPORTED) do if a.name == want then return a.detect() end end
+			return false
+		end
+		local function refresh()
+			local list = Ext.PrecedenceList()
+			for i, id in ipairs(list) do
+				local r = rows[i]
+				r.id = id
+				r.text:SetText(i .. ".  " .. Ext.SOURCE_LABEL[id] .. (loadedOf(id) and "" or "   |cff808080(not loaded)|r"))
+				r.up:SetEnabled(i > 1)
+				r.down:SetEnabled(i < #list)
+			end
+		end
+		local function move(i, delta)
+			local list = Ext.PrecedenceList()
+			local j = i + delta
+			if j < 1 or j > #list then return end
+			list[i], list[j] = list[j], list[i]
+			DB.precedence = list
+			refresh()
+			Ext.PrecedenceSoon()
+		end
+		for i = 1, #Ext.PREC_DEFAULT do
+			local r = {}
+			r.text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			r.text:SetPoint("TOPLEFT", 20, y - (i - 1) * 26 - 4)
+			r.up = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+			r.up:SetSize(52, 22); r.up:SetPoint("TOPLEFT", 380, y - (i - 1) * 26); r.up:SetText("Up")
+			r.up:SetScript("OnClick", function() move(i, -1) end)
+			r.down = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+			r.down:SetSize(52, 22); r.down:SetPoint("TOPLEFT", 436, y - (i - 1) * 26); r.down:SetText("Down")
+			r.down:SetScript("OnClick", function() move(i, 1) end)
+			rows[i] = r
+		end
+		refresh()
+		controlRefreshers[#controlRefreshers + 1] = refresh
+	end)
+	pg:Button("Reset to the default order", function()
+		DB.precedence = {}
+		for _, f in ipairs(controlRefreshers) do pcall(f) end
+		Ext.PrecedenceSoon()
+	end)
+
+	pg:Header("Where the pictures come from")
 	pg:Note("Where each kind of picture or icon comes from. Automatic picks the best one that is loaded; the current pick is shown in brackets.")
 
 	pg:Header("Unexplored areas")
@@ -4086,6 +4507,15 @@ local function BuildNaowhPage(canvas)
 	end
 	pg:Header("Naowh Forever")
 	pg:Note("MapMirror can draw Naowh's Journeys route and the herb and vein icons from its Glimmer. Below, every icon has its own tick, size and opacity. The master switches for the route line and the gather icons, and the buttons on the mirror, are on the General page; where the gather data comes from is on the Sources page.")
+	pg:Check("Use Naowh Forever's icons (route line, herbs, ore, anything else of Naowh's)",
+		function() return not DB.hiddenOwners._naowh end,
+		function(v)
+			DB.hiddenOwners._naowh = (not v) or nil
+			DB.route = v
+			SyncKey("route", v)
+			SetGatherMaster(v)
+			Ext.RefreshSoon("addonIcons")
+		end)
 	pg:Check("Colour gather icons by skill-up chance",
 		function() return DB.gatherSkillColors end,
 		function(v) DB.gatherSkillColors = v; MarkGatherDirty() end)
@@ -4114,12 +4544,78 @@ function Ext.BuildQuestiePage(canvas)
 	end
 	pg:Header("Questie")
 	pg:Note("Questie draws its quest givers, turn-ins, objectives and town services (mailbox, inn, flight masters ...) through HereBeDragons, and MapMirror copies each one onto the mirror. Kinds appear below once the mirror has drawn them: open it on a zone with Questie icons, then press Refresh list. The switch for copying other addons' icons at all (\"Addon icons\") is on the Other addons page.")
-	pg:Check("Show Questie's icons",
+	pg:Check("Use Questie's icons (also its dungeon and raid doors)",
 		function() return not DB.hiddenOwners.Questie end,
-		function(v) DB.hiddenOwners.Questie = (not v) or nil; Ext.RefreshSoon("addonIcons") end)
+		function(v)
+			DB.hiddenOwners.Questie = (not v) or nil
+			if MapMirrorEntrancesReset then MapMirrorEntrancesReset() end
+			Ext.RefreshSoon("addonIcons"); Ext.RefreshSoon("entrances")
+		end)
 	pg:PinList("Questie icons", function(api)
 		api.Kinds(function(owner) return owner:lower():find("questie", 1, true) ~= nil end)
 	end, { flightReset = true })
+	pg:Done()
+end
+
+-- Blizzard's own icons (the Points of interest layers) and the entrances MapMirror adds: each kind with its own tick, size and opacity.
+Ext.BZ_KINDS = {
+	{ key = "area",    label = "Town and zone icons (inn, mailbox ...)", tex = "Interface\\Minimap\\Tracking\\Innkeeper" },
+	{ key = "event",   label = "Event icons",             tex = "Interface\\Icons\\INV_Misc_Map_01" },
+	{ key = "gossip",  label = "Gossip icons",            tex = "Interface\\GossipFrame\\GossipGossipIcon" },
+	{ key = "flight",  label = "Flight points",           tex = "Interface\\Minimap\\Tracking\\FlightMaster" },
+	{ key = "tamer",   label = "Pet tamers",              tex = "Interface\\Icons\\INV_Pet_BattlePetTraining" },
+	{ key = "dungeon", label = "Dungeon / raid entrances (the game's)", atlas = "Dungeon", tex = "Interface\\AddOns\\MapMirror\\Art\\entrance_dungeon" },
+	{ key = "delve",   label = "Delve entrances",         atlas = "delves-regular", tex = "Interface\\Icons\\INV_Misc_Map_01" },
+	{ key = "dig",     label = "Dig sites",               tex = "Interface\\Icons\\INV_Misc_Shovel_01" },
+}
+
+function Ext.BuildBlizzardPage(canvas)
+	local pg = NewPage(canvas, "MapMirrorOptionsScrollBlizzard")
+	pg:Header("Blizzard icons")
+	pg:Note("The icons the game itself puts on its map (inns, mailboxes, flight points, gossip, pet tamers, dungeon and Delve entrances, dig sites ...) and the dungeon / raid entrances MapMirror adds when the game has none. Every kind has its own tick, size and opacity. Size and opacity reach the game's pins from outside, so a pin the game redraws resets for a moment before MapMirror applies them again.")
+	pg:Check("Use Blizzard's icons (all the game's icons below)",
+		function() return DB.poi end,
+		function(v)
+			DB.poi = v
+			local map = Setup()
+			if map then SyncPOI(map, v); RefreshProviders(map) end
+		end)
+	pg:Check(ExternalLabel("entrances", "Dungeon and raid entrances from MapMirror"),
+		function() return DB.entrances end,
+		function(v) DB.entrances = v; SyncKey("entrances", v) end)
+	pg:Note("Entrances come from the game's own list when it has one (then Blizzard's entrance layer below draws them), else from Questie's database, else from EntranceData.lua. /mapmirror entrances says which has what for the map on the mirror.")
+	local function Look(k)
+		if k.atlas and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(k.atlas) then return k.atlas, nil end
+		return nil, k.tex
+	end
+	pg:PinList("Blizzard and entrance icons", function(api)
+		api.Head("Added by MapMirror")
+		for _, e in ipairs({
+			{ style = "dungeon", label = "Dungeon entrances", tex = "Interface\\AddOns\\MapMirror\\Art\\entrance_dungeon", atlas = "Dungeon" },
+			{ style = "raid",    label = "Raid entrances",    tex = "Interface\\AddOns\\MapMirror\\Art\\entrance_raid",    atlas = "Raid" },
+		}) do
+			local atlas, tex = Look(e)
+			api.Row({
+				key = "ent:" .. e.style, label = e.label, atlas = atlas, tex = tex,
+				on = function() return not DB.hiddenEntrances[e.style] end,
+				setOn = function(v) DB.hiddenEntrances[e.style] = (not v) or nil; Ext.RefreshSoon("entrances") end,
+			})
+		end
+		api.Head("The game's own")
+		for _, k in ipairs(Ext.BZ_KINDS) do
+			local atlas, tex = Look(k)
+			api.Row({
+				key = "bz:" .. k.key, label = k.label, atlas = atlas, tex = tex,
+				on = function() return not DB.hiddenBlizz[k.key] end,
+				setOn = function(v)
+					DB.hiddenBlizz[k.key] = (not v) or nil
+					local map = Setup()
+					if map then SyncPOI(map, DB.poi); RefreshProviders(map) end
+				end,
+			})
+		end
+		api.Note("Other layers the main map has (beyond these eight) follow the Points of interest switch only.")
+	end)
 	pg:Done()
 end
 
@@ -4172,7 +4668,7 @@ end
 local function BuildOneForAllPage(canvas)
 	local pg = NewPage(canvas, "MapMirrorOptionsScrollOneForAll")
 	pg:Header("OneForAll landmarks")
-	pg:Check(ExternalLabel("landmarks", "Show OneForAll's landmarks"),
+	pg:Check(ExternalLabel("landmarks", "Use OneForAll's icons (its landmarks)"),
 		function() return DB.landmarks end,
 		function(v) DB.landmarks = v; SyncKey("landmarks", v) end)
 	pg:Note("Flight masters, ships and zeppelins, the Deeprun Tram and zone crossings, from OneForAll's data (OneForAll draws them on the main map itself, where no other addon can read them). Works without OneForAll installed.")
@@ -4223,7 +4719,7 @@ local function BuildGatherMatePage(canvas)
 	end
 	pg:Header("GatherMate2")
 	pg:Note("Its saved herb and vein nodes can feed the gather icons: pick GatherMate2 (or Automatic, when Naowh isn't loaded) on the Sources page. Each kind of icon below has its own tick, size and opacity. The herb and ore ticks are the same two switches as on the Naowh Forever page and the General page.")
-	pg:Check("Show GatherMate2's icons",
+	pg:Check("Use GatherMate2's icons",
 		function() return not DB.hiddenOwners.GatherMate2 end,
 		function(v) DB.hiddenOwners.GatherMate2 = (not v) or nil; Ext.RefreshSoon("addonIcons") end)
 	pg:PinList("GatherMate2 pins", function(api)
@@ -4238,15 +4734,25 @@ local function BuildOtherPage(canvas)
 	local pg = NewPage(canvas, "MapMirrorOptionsScrollOther")
 
 	pg:Header("TomTom")
-	pg:Check(ExternalLabel("tomTom", "Show TomTom waypoints"),
+	pg:Check(ExternalLabel("tomTom", "Use TomTom's icons (waypoints)"),
 		function() return DB.tomTom end,
 		function(v) DB.tomTom = v; SyncKey("tomTom", v) end)
 
 	pg:Header("Icons from other addons")
-	pg:Check(ExternalLabel("addonIcons", "Questie, GatherMate, Routes... icons"),
-		function() return DB.addonIcons end,
-		function(v) DB.addonIcons = v; SyncKey("addonIcons", v) end)
-	pg:Note("Copies of the icons addons draw through HereBeDragons. Clicking a copy does nothing; use the main map for that. Questie, GatherMate2 and Naowh Forever have a page of their own; below is every other addon's icons, each kind with its own tick, size and opacity. Kinds appear once the mirror has drawn them. Tick the box at the right of a kind to size it with the flight master slider on General (kinds named flight or taxi are ticked for you).")
+	pg:Note("Copies of the icons addons draw through HereBeDragons (Routes ...). Clicking a copy does nothing; use the main map for that. Questie, GatherMate2 and Naowh Forever have a page of their own with a tick for using their icons; every other addon that has drawn icons on the mirror gets a tick here. They appear once the mirror has drawn them: open it on a zone, then reopen this page. Below, each kind of icon has its own tick, size and opacity. Tick the box at the right of a kind to size it with the flight master slider on General (kinds named flight or taxi are ticked for you).")
+	local owners, n = {}, 0
+	for _, t in pairs(Ext.seenTypes) do
+		if Ext.OwnerSource(t.owner) == "other" and not owners[t.owner] then owners[t.owner] = true; n = n + 1 end
+	end
+	local names = {}
+	for o in pairs(owners) do names[#names + 1] = o end
+	table.sort(names)
+	for _, o in ipairs(names) do
+		pg:Check("Use " .. o .. "'s icons",
+			function() return not DB.hiddenOwners[o] end,
+			function(v) DB.hiddenOwners[o] = (not v) or nil; Ext.RefreshSoon("addonIcons") end)
+	end
+	if n == 0 then pg:Note("No other addon has drawn icons on the mirror yet.") end
 
 	pg:PinList("Icon kinds", function(api)
 		api.Kinds(function(owner)
@@ -4264,7 +4770,7 @@ local function BuildHandyNotesPage(canvas)
 		pg:Note("HandyNotes isn't loaded, so nothing on this page does anything yet.")
 	end
 	pg:Header("HandyNotes")
-	pg:Check(ExternalLabel("handyNotes", "Show HandyNotes icons"),
+	pg:Check(ExternalLabel("handyNotes", "Use HandyNotes' icons"),
 		function() return DB.handyNotes end,
 		function(v) DB.handyNotes = v; SyncKey("handyNotes", v) end)
 	pg:Note("Every HandyNotes plugin has a tick, a size and an opacity of its own. They are applied to the plugin's pins on the mirror only; the main map is left as it is. A pin's size and opacity are multiplied by what the plugin itself sets.")
@@ -4325,6 +4831,20 @@ end
 
 -- Change log: newest first.
 local CHANGELOG = {
+	{ "0.31.1", {
+		"Fix: Questie icons on the mirror could come out huge and stay huge. Questie sizes its icons from the main map's zoom and MapMirror copied that size; copies are now kept between 14 and 18 pixels at 1.00, and the size slider works from there.",
+	}},
+	{ "0.31.0", {
+		"Dungeon and raid doors: every source is read and merged now. Before, when the game listed even one door for a zone it hid all the others (Hyjal has a dungeon and a raid and only one showed). Doors two sources both draw are sorted out by the order of precedence.",
+		"Sources page: new \"Addons MapMirror found\" list and an \"Order of precedence\" list (Up / Down). When two sources draw the same flight master, door or herb / ore node at the same place, the higher one keeps its icon. Blizzard is above Naowh Forever by default.",
+		"The single \"Icons from other addons\" switch is gone. Every addon's page has its own \"Use ...'s icons\" tick (Blizzard, Naowh Forever, Questie, HandyNotes, GatherMate2, OneForAll, TomTom, each other addon on the Other addons page). Some icons may now exist twice; that is allowed and the order of precedence hides the copy.",
+		"Blizzard flight points: if the game's own flight layer is on and ticked but draws nothing while the game's taxi list has points for the map, MapMirror draws them itself (same tick, size, opacity). /mapmirror entrances says what the game lists.",
+	} },
+	{ "0.30.0", {
+		"New Blizzard icons page: the game's own icons (inns and mailboxes, event icons, gossip, flight points, pet tamers, dungeon and Delve entrances, dig sites) each have a tick, a size and an opacity, like the other pin lists.",
+		"Dungeon and raid entrances: where the game has none for the zone, MapMirror draws them from Questie's zone database (read at run time) or from EntranceData.lua. Icons: the game's Dungeon / Raid pictures where the client has them, else two of MapMirror's own. /mapmirror entrances says which source has what.",
+		"Caves and mines: when the sub-zone you stand in has a map of its own (a dungeon-type or micro map belonging to the zone), the mirror shows that map. Options > General, or /mapmirror caves (it also reports why a cave is or isn't found).",
+	} },
 	{ "0.29.1", {
 		"Fix: Questie 12.21 keeps its icon list private (it only offers EnumerateRegisteredWorldMapIcons()), so MapMirror found no Questie icons at all, flight masters and town services included. MapMirror reads them through that function now; older Questie / HereBeDragons copies work as before.",
 	} },
@@ -4400,6 +4920,7 @@ local OPTION_PAGES = {
 	{ key = "sources",   name = "Sources", build = BuildSourcesPage, sub = true },
 	{ key = "naowh",     name = "Naowh Forever", build = BuildNaowhPage, sub = true },
 	{ key = "questie",   name = "Questie", build = Ext.BuildQuestiePage, sub = true },
+	{ key = "blizzard",  name = "Blizzard icons", build = Ext.BuildBlizzardPage, sub = true },
 	{ key = "openmap",   name = "OpenMap / OpenMapPlus", build = BuildOpenMapPage, sub = true },
 	{ key = "oneforall", name = "OneForAll", build = BuildOneForAllPage, sub = true },
 	{ key = "veilmap",   name = "Veilmap", build = BuildVeilmapPage, sub = true },
@@ -4761,7 +5282,9 @@ local function PrintHelp()
 	Print("/mapmirror zoom 3       how far past the game's own limit the map can zoom in (1 or more)")
 	Print("/mapmirror opacity 60   set opacity in percent (10 - 100)")
 	Print("/mapmirror click on|off click-through")
-	Print("/mapmirror poi on|off   points of interest (inns, mailboxes, flight points, ...)")
+	Print("/mapmirror poi on|off   points of interest (inns, mailboxes, flight points, ...); each kind has a tick, size and opacity on the Blizzard icons page")
+	Print("/mapmirror entrances [on|off]   dungeon and raid entrances on the mirror; says where they came from for this map")
+	Print("/mapmirror caves [on|off]   the own map of a cave or mine you stand in; says what it found for your sub-zone")
 	Print("/mapmirror clamp on|off keep the map on screen")
 	Print("/mapmirror reset        restore defaults")
 	Print("/mapmirror group on|off party / raid member dots")
@@ -5147,6 +5670,57 @@ SlashCmdList["MAPMIRROR"] = function(msg)
 		FollowPlayer()
 		Print("dungeon maps " .. (DB.instanceMaps and "on" or "off"))
 
+	elseif cmd == "caves" then
+		rest = rest:lower()
+		if rest == "on" then DB.caveMaps = true
+		elseif rest == "off" then DB.caveMaps = false
+		elseif rest == "" or rest == "status" then
+			-- (report only)
+		else DB.caveMaps = not DB.caveMaps end
+		if rest == "on" or rest == "off" then wipe(Ext.caveCache); FollowPlayer() end
+		Print("cave maps " .. (DB.caveMaps and "on" or "off"))
+		local base = MapUtil and MapUtil.GetDisplayableMapForPlayer and MapUtil.GetDisplayableMapForPlayer()
+		local binfo = base and C_Map.GetMapInfo(base)
+		Print(("world map for you: %s (%s, type %s); sub-zone '%s', minimap text '%s'; indoors: %s; in an instance: %s"):format(
+			tostring(base), binfo and binfo.name or "?", binfo and tostring(binfo.mapType) or "?",
+			GetSubZoneText and GetSubZoneText() or "", GetMinimapZoneText and GetMinimapZoneText() or "",
+			tostring(IsIndoors and IsIndoors()), tostring(IsInInstance and (IsInInstance()))))
+		local idx = Ext.CaveIndex()
+		for _, name in ipairs({ GetSubZoneText and GetSubZoneText() or "", GetMinimapZoneText and GetMinimapZoneText() or "" }) do
+			local list = idx[NormalizeName(name)]
+			if name ~= "" then
+				if list then
+					for _, e in ipairs(list) do
+						local i2 = C_Map.GetMapInfo(e.id)
+						Print(("  '%s' -> map %d (%s, type %d, parent %s): art %s, belongs to your map %s"):format(name, e.id, i2 and i2.name or "?", e.mapType,
+							tostring(e.parent), tostring(C_Map.MapHasArt and C_Map.MapHasArt(e.id)), tostring(base and Ext.CaveBelongsTo(e, base))))
+					end
+				else
+					Print(("  '%s': no dungeon or micro map of that name"):format(name))
+				end
+			end
+		end
+		local chosen, by = nil, nil
+		if base then chosen, by = Ext.CaveMapForPlayer(base) end
+		Print(chosen and ("showing map %d for '%s'"):format(chosen, tostring(by)) or "no cave map in use here")
+
+	elseif cmd == "entrances" then
+		rest = rest:lower()
+		if rest == "on" then DB.entrances = true
+		elseif rest == "off" then DB.entrances = false
+		elseif rest ~= "" and rest ~= "status" then DB.entrances = not DB.entrances end
+		if rest == "on" or rest == "off" then
+			local map = Setup()
+			if map then SyncExternal(map, "entrances", DB.entrances); RefreshProviders(map) end
+		end
+		local map = BattlefieldMapFrame
+		local mapID = map and map.GetMapID and map:GetMapID()
+		if mapID and MapMirrorEntranceReport then
+			for _, line in ipairs(MapMirrorEntranceReport(mapID)) do Print(line) end
+		else
+			Print("entrances " .. (DB.entrances and "on" or "off") .. " (open the mirror to see what it has for the map)")
+		end
+
 	elseif cmd == "marker" then
 		rest = rest:lower()
 		if rest == "on" then DB.playerMarker = true
@@ -5328,6 +5902,12 @@ events:SetScript("OnEvent", function(_, event, arg1)
 				end
 				DB.lmFlight, DB.lmTransport, DB.lmTransitions, DB.landmarkSize = true, true, true, 1.0
 			end
+			-- 0.31: the one switch for every other addon's icons is gone; each addon has its own tick
+			if not DB.addonIconsMigrated then
+				DB.addonIconsMigrated = true
+				if DB.addonIcons == false then DB.hiddenOwners.Questie, DB.hiddenOwners.GatherMate2 = true, true end
+			end
+			DB.addonIcons = true
 			ApplyMainMapFree()
 			RegisterOptions()
 		elseif arg1 == "Veilmap" and DB then

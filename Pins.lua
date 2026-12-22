@@ -177,6 +177,16 @@ function MapMirrorHBDPinMixin:CopyAppearance(icon)
 	if biggest < MIN_SIZE then
 		factor = factor * (MIN_SIZE / biggest)
 	end
+	-- ...and never one above a sensible size either: Questie scales its icons with the main map's zoom, so a copy
+	-- read while that map was zoomed out came out huge and stayed that way (0.31.1). 1.00 on the options pages now
+	-- means the same size every time; the size slider does the rest.
+	if type(self.mmKey) == "string" and self.mmKey:find("^Questie|") then
+		local MAX_SIZE = 18
+		biggest = math.max(w, h) * factor
+		if biggest > MAX_SIZE then
+			factor = factor * (MAX_SIZE / biggest)
+		end
+	end
 	-- flight master icons (the provider says which kinds are: by name, or ticked on the Icon kinds list) take the
 	-- flight master size setting
 	if self.isFlight then
